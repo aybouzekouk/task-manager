@@ -1,0 +1,43 @@
+[package]
+name = "task-manager"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "A Windows 11 Task Manager clone for Ubuntu Linux, built with GPUI Kit"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/aybouzekouk/task-manager"
+homepage = "https://github.com/aybouzekouk/task-manager#readme"
+authors = ["Ayoub Bouzekouk <86850537+aybouzekouk@users.noreply.github.com>"]
+keywords = ["gpui", "gpui-kit", "task-manager", "system-monitor", "linux"]
+categories = ["gui", "command-line-utilities", "os::linux-apis"]
+publish = false
+
+[dependencies]
+gpui-kit = "1.0.0"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package]
+gpui = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-base = { opt-level = 3 }
+gpui-kit = { opt-level = 3 }
+gpui-kit-assets = { opt-level = 3 }
+gpui_platform_linux = { opt-level = 3 }
+gpui_renderer_wgpu = { opt-level = 3 }
+cosmic-text = { opt-level = 3 }
+taffy = { opt-level = 3 }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = true
+
+[features]
+driver = ["gpui-kit/driver"]

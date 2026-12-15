@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and this project follows [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-15
+
+First public release.
+
+### Added
+
+- **Processes page** with five live summary tiles (CPU, Memory, Disk, Network,
+  GPU), heat-mapped table, Apps grouping from systemd user scopes and XDG desktop
+  entries, Background and System sections, sorting, full-text search and a rich
+  context menu (End task, Efficiency mode, Suspend/Resume, Go to details,
+  Properties, Open file location, Search online, Copy command line/PID).
+- **Performance page** with resource tiles and GPUI Kit `AreaChart` detail graphs
+  for CPU (including a live graph per logical processor), Memory (with a
+  composition bar), Disk, Network and GPU (with per-engine utilization).
+- **Details page** with a dense sortable process table, End task tree, priority
+  changes and a processor affinity dialog.
+- **Services page** backed by systemd (`systemctl show`), Start/Stop/Restart via
+  `pkexec`.
+- **Startup apps page** with XDG autostart inventory and real enable/disable
+  toggling that can be reversed.
+- **Users page** with expandable per-user process lists.
+- **App history page** with cumulative CPU time per app.
+- **Settings page**: Light/Dark/System theme, real-time update speed
+  (0.5 s / 1 s / 4 s / Paused), startup page, confirmation and compact-rail
+  preferences, persisted to `~/.config/task-manager/settings.json`.
+- Custom Windows 11–inspired title bar (GPUI Kit `TitleBar`), expandable
+  navigation rail, status bar, toast notifications and keyboard shortcuts.
+- Light and dark themes with a shared palette synchronised into the GPUI Kit theme.
+- Background sampler thread with double-buffered snapshots, on-demand redraws,
+  cached process metadata and 120-sample history ring buffers.
+- Install script (`scripts/install.sh`), desktop entry, app icon, CI and release
+  GitHub Actions workflows, and a test suite (9 tests).
+
+[Unreleased]: https://github.com/aybouzekouk/task-manager/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/aybouzekouk/task-manager/releases/tag/v0.1.0

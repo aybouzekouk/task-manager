@@ -1,0 +1,18 @@
+# Build output
+/target/
+
+# Machine-specific pkg-config sysroot override (see .cargo/config.toml.example)
+/.cargo/config.toml
+
+# Editor / OS noise
+.idea/
+.vscode/*.log
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Local scratch files
+*.ppm
+*.log

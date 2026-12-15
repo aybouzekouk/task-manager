@@ -1,0 +1,29 @@
+# Optional, machine-specific Cargo configuration for Task Manager.
+#
+# On a normal Ubuntu 24.04 install the GPUI Kit prerequisites are enough:
+#
+#   sudo apt install -y gcc g++ clang libfontconfig-dev libwayland-dev \
+#     libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev \
+#     libvulkan1 pkg-config
+#
+# If you cannot install those packages system-wide (no root), extract the
+# matching `-dev` .deb packages into a prefix and point pkg-config at it:
+#
+#   mkdir -p ~/.local/sysroot && cd /tmp
+#   apt-get download libfontconfig-dev libfontconfig1 libexpat1-dev \
+#     libfreetype-dev libfreetype6 libpng-dev libbrotli-dev libbrotli1 \
+#     libbz2-dev zlib1g-dev libwayland-dev libwayland-client0 \
+#     libwayland-server0 libwayland-egl1 libwayland-cursor0 \
+#     libxkbcommon-x11-dev libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon0 \
+#     libxcb-xkb-dev libxcb-xkb1 libxcb1-dev libxcb1 libxau-dev libxau6 \
+#     libxdmcp-dev libxdmcp6 libzstd-dev libzstd1 libpthread-stubs0-dev \
+#     libxml2 x11proto-dev xorg-sgml-doctools
+#   for d in *.deb; do dpkg-deb -x "$d" ~/.local/sysroot; done
+#   find ~/.local/sysroot -name '*.pc' -exec \
+#     sed -i "s|^prefix=/usr$|prefix=$HOME/.local/sysroot/usr|" {} +
+#
+# Then copy this file to `.cargo/config.toml` and adjust the path below.
+# `.cargo/config.toml` is ignored by git because it is specific to a machine.
+
+[env]
+PKG_CONFIG_PATH = "/home/YOUR_USER/.local/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:/home/YOUR_USER/.local/sysroot/usr/share/pkgconfig"

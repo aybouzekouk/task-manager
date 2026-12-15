@@ -1,0 +1,210 @@
+//! Unit and backend integration tests.
+
+use crate::app::parse_cpu_list;
+use crate::sys::{self, ProcGroup};
+use crate::util::*;
+
+#[test]
+fn formats_byte_sizes() {
+    assert_eq!(format_bytes(512), "512 B");
+    assert_eq!(format_bytes(2048), "2 KB");
+    assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+    assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
+    assert_eq!(format_memory(0), "0 MB");
+    assert_eq!(format_memory(120 * 1024 * 1024), "120.0 MB");
+    assert_eq!(format_memory(2 * 1024 * 1024 * 1024), "2.0 GB");
+}
+
+#[test]
+fn formats_rates_and_percentages() {
+    assert_eq!(format_net_rate(0.0), "0 Mbps");
+    assert_eq!(format_rate(1024.0 * 1024.0), "1.0 MB/s");
+    assert_eq!(format_net_rate(125_000.0), "1.0 Mbps"); // 1 Mbit/s
+    assert_eq!(format_pct(0.0), "0%");
+    assert_eq!(format_pct(12.4), "12%");
+    assert_eq!(format_pct(0.42), "0.4%");
+}
+
+#[test]
+fn formats_uptime_and_counts() {
+    assert_eq!(format_uptime(0), "0:00:00:00");
+    assert_eq!(format_uptime(90_061), "1:01:01:01");
+    assert_eq!(format_cpu_time(65.0), "1:05");
+    assert_eq!(format_cpu_time(3_725.0), "1:02:05");
+    assert_eq!(format_count(1_234_567u64), "1,234,567");
+    assert_eq!(format_count(999u64), "999");
+}
+
+#[test]
+fn parses_cpu_lists() {
+    assert_eq!(parse_cpu_list("0", 8), Ok(vec![0]));
+    assert_eq!(parse_cpu_list("0, 1, 2-4", 8), Ok(vec![0, 1, 2, 3, 4]));
+    assert_eq!(parse_cpu_list("3,2,2,1-2", 4), Ok(vec![1, 2, 3]));
+    assert_eq!(parse_cpu_list("", 4), Ok(vec![]));
+    assert!(parse_cpu_list("8", 8).is_err());
+    assert!(parse_cpu_list("5-3", 8).is_err());
+    assert!(parse_cpu_list("abc", 8).is_err());
+}
+
+#[test]
+fn parses_desktop_exec_lines() {
+    assert_eq!(
+        sys::desktop::exec_binary("nautilus --new-window %U"),
+        "nautilus"
+    );
+    assert_eq!(
+        sys::desktop::exec_binary("env FOO=1 /usr/bin/code --unity-launch"),
+        "code"
+    );
+    assert_eq!(
+        sys::desktop::exec_binary("flatpak run org.mozilla.firefox %u"),
+        "org.mozilla.firefox"
+    );
+    assert_eq!(
+        sys::desktop::exec_binary("\"/opt/My App/run\" --flag"),
+        "run"
+    );
+    assert_eq!(sys::desktop::exec_binary(""), "");
+}
+
+#[test]
+fn desktop_database_resolves_known_icons() {
+    // Every dial entry must at least produce a stable, non-panicking lookup.
+    let db = sys::desktop::DesktopDb::load();
+    for app in &db.apps {
+        assert!(!app.entry.id.is_empty());
+        assert!(!app.name().is_empty());
+    }
+    let _ = db.lookup_id("org.gnome.Nautilus");
+    let _ = db.lookup_exe("/usr/bin/nautilus");
+    let _ = db.lookup_id("this-app-does-not-exist");
+}
+
+#[test]
+fn sampler_produces_consistent_snapshot() {
+    let sampler = sys::Sampler::start(400);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while sampler.snapshot().generation < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let snap = sampler.snapshot();
+    assert!(
+        snap.generation >= 3,
+        "sampler produced {} samples",
+        snap.generation
+    );
+
+    // Host
+    assert!(snap.host.logical >= 1);
+    assert!(snap.host.mem_total > 0);
+    assert_eq!(snap.cpu.logical, snap.host.logical);
+
+    // CPU
+    assert_eq!(snap.cpu.per_core.len(), snap.cpu.logical);
+    assert!(snap.cpu.usage >= 0.0 && snap.cpu.usage <= 100.0);
+    assert!(snap.cpu.per_core.iter().all(|c| *c >= 0.0 && *c <= 100.0));
+    assert!(snap.cpu.speed_mhz > 0.0, "cpu speed should be readable");
+
+    // Memory
+    assert!(snap.mem.total > 0);
+    assert!(snap.mem.used <= snap.mem.total);
+    assert!(snap.mem.used + snap.mem.available <= snap.mem.total + 1024 * 1024);
+    assert!(snap.mem.used_pct >= 0.0 && snap.mem.used_pct <= 100.0);
+    assert!(snap.mem.commit_limit >= snap.mem.committed);
+
+    // Processes
+    assert!(snap.processes.len() > 10);
+    assert!(snap.process(1).is_some(), "init/systemd should be visible");
+    assert!(
+        snap.process(std::process::id()).is_some(),
+        "our own process should be visible"
+    );
+    assert!(snap.processes.iter().all(|p| p.cpu_pct >= 0.0));
+    assert!(snap.processes.iter().all(|p| p.threads >= 1));
+    assert!(snap.processes.iter().any(|p| p.group == ProcGroup::System));
+    assert!(
+        snap.processes
+            .iter()
+            .any(|p| p.group == ProcGroup::Background)
+    );
+
+    // Process CPU is normalised to the whole machine, so the sum tracks total CPU.
+    let sum_cpu: f32 = snap.processes.iter().map(|p| p.cpu_pct).sum();
+    assert!(sum_cpu > 0.0, "some process should have used CPU");
+    let tolerance = 12.0 + snap.cpu.usage * 0.35;
+    assert!(
+        (sum_cpu - snap.cpu.usage).abs() <= tolerance,
+        "sum of process CPU {sum_cpu:.2} vs total {:.2}",
+        snap.cpu.usage
+    );
+
+    // Apps aggregate their processes.
+    for (key, g) in &snap.groups {
+        assert!(g.pids.len() >= 1, "group {key} must own processes");
+        assert!(g.memory > 0);
+        for pid in &g.pids {
+            let p = snap.process(*pid).expect("group pid must exist");
+            assert_eq!(p.app_key.as_deref(), Some(key.as_str()));
+        }
+    }
+
+    // History is being recorded.
+    assert!(snap.history.cpu.len() >= 1);
+    assert!(snap.history.cpu.len() <= sys::HISTORY_LEN);
+    assert_eq!(snap.history.cpu_cores.len(), snap.host.logical);
+
+    // Disk / GPU / network adapters are discovered with sane values.
+    for d in &snap.disks {
+        assert!(d.capacity > 0);
+        assert!(d.active_pct >= 0.0 && d.active_pct <= 100.0);
+    }
+    for g in &snap.gpus {
+        assert!(!g.name.is_empty());
+        assert!(g.usage_pct >= 0.0 && g.usage_pct <= 100.0);
+        assert!(g.engines.iter().all(|(n, _)| !n.starts_with("capacity")));
+    }
+    for n in &snap.nets {
+        assert!(n.usage_pct >= 0.0 && n.usage_pct <= 100.0);
+    }
+
+    // Service + startup inventory (best effort: systemd may be absent in containers).
+    if std::path::Path::new("/run/systemd/system").exists() {
+        assert!(
+            !snap.services.is_empty(),
+            "systemd is running, services should be listed"
+        );
+        assert!(snap.services.iter().any(|s| s.status == "Running"));
+        assert!(snap.services.iter().all(|s| s.name.ends_with(".service")));
+    }
+}
+
+#[test]
+fn process_actions_are_guarded() {
+    // PID 1 and our own process must never be endable through the API.
+    assert!(sys::actions::end_task(1, "systemd").is_err());
+    assert!(sys::actions::end_task(std::process::id(), "self").is_err());
+    assert!(sys::actions::kill_task(1, "systemd").is_err());
+    assert!(sys::actions::set_affinity(1, "systemd", &[]).is_err());
+    assert!(sys::actions::run_new_task("   ", None).is_err());
+    // Affinity of our own process round-trips.
+    let cpus = sys::actions::get_affinity(std::process::id()).expect("affinity readable");
+    assert!(!cpus.is_empty());
+}
+
+#[test]
+fn ends_a_real_child_process() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("spawn sleep");
+    let pid = child.id();
+    let msg = sys::actions::set_priority(pid, "sleep", sys::actions::PriorityClass::BelowNormal)
+        .expect("renice child");
+    assert!(msg.contains("Below normal"));
+    let msg = sys::actions::set_efficiency(pid, "sleep", true).expect("efficiency mode");
+    assert!(msg.contains("enabled"));
+    let msg = sys::actions::end_task(pid, "sleep").expect("end task");
+    assert!(msg.contains("Ended task"));
+    let status = child.wait().expect("reap child");
+    assert!(!status.success());
+}
