@@ -178,6 +178,10 @@ pub struct GpuStats {
     pub mem_used: u64,
     pub mem_total: u64,
     pub temperature_c: Option<f32>,
+    pub power_draw_w: Option<f32>,
+    pub power_limit_w: Option<f32>,
+    pub clock_core_mhz: Option<u32>,
+    pub clock_mem_mhz: Option<u32>,
     pub engines: Vec<(String, f32)>,
     pub processes: u32,
 }
@@ -262,6 +266,7 @@ pub struct History {
     pub net_send: Vec<f32>,
     pub net_recv: Vec<f32>,
     pub gpu: Vec<f32>,
+    pub gpu_mem: Vec<f32>,
     pub cpu_cores: Vec<Vec<f32>>,
 }
 

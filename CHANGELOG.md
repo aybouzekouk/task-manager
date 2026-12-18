@@ -7,6 +7,23 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **NVIDIA GPU support**: GPUs on the NVIDIA proprietary driver are queried
+  through `nvidia-smi`, since the driver exposes no DRM `fdinfo` counters. The
+  GPU page now shows live utilization, dedicated VRAM, Graphics/Memory/Encoder/
+  Decoder engine bars, temperature, power draw, core/memory clocks and real
+  memory-usage history; per-process GPU usage and memory are filled in on the
+  Processes page via `nvidia-smi pmon` and compute-app accounting.
+- Parser unit tests for the `nvidia-smi` GPU and process queries, plus dark/light
+  NVIDIA screenshots.
+
+### Fixed
+
+- The GPU page no longer shows zeroed/empty values on NVIDIA systems, and the GPU
+  memory graph now records actual usage history instead of deriving it from the
+  utilization curve.
+
 ## [0.1.0] - 2026-12-15
 
 First public release.

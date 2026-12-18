@@ -913,15 +913,17 @@ impl TaskManagerApp {
             vec![(pal.gpu, "Utilization")],
             |d, _| format_pct(d.a_raw as f32),
             pal,
-            px(200.),
+            px(180.),
             "GPU utilization",
         );
-        let pts = snap.history.gpu.len();
         let mem_max = (g.mem_total as f64 / gb).max(1.0);
-        let mem: Vec<GraphDatum> = (0..pts)
-            .map(|i| {
-                let util = snap.history.gpu.get(i).copied().unwrap_or(0.0) as f64;
-                let used = g.mem_used as f64 * (0.85 + 0.15 * (util / 100.0));
+        let mem: Vec<GraphDatum> = snap
+            .history
+            .gpu_mem
+            .iter()
+            .enumerate()
+            .map(|(i, used)| {
+                let used = *used as f64;
                 GraphDatum {
                     x: format!("{i}").into(),
                     a: used / gb,
@@ -938,7 +940,7 @@ impl TaskManagerApp {
             vec![(pal.mem, "GPU memory")],
             |d, _| format_bytes(d.a_raw as u64),
             pal,
-            px(180.),
+            px(150.),
             "GPU memory usage",
         );
         let engine_name = |e: &str| match e {
@@ -947,6 +949,10 @@ impl TaskManagerApp {
             "video" => "Video".to_string(),
             "video-enhance" => "Video Enhance".to_string(),
             "compute" => "Compute".to_string(),
+            "graphics" => "Graphics".to_string(),
+            "memory" => "Memory".to_string(),
+            "encoder" => "Encoder".to_string(),
+            "decoder" => "Decoder".to_string(),
             other => other.to_string(),
         };
         let engines = h_flex()
@@ -989,49 +995,74 @@ impl TaskManagerApp {
                         ),
                     )
             }));
-        let stats = stat_grid(
-            vec![
-                ("Utilization", format_pct(g.usage_pct)),
-                (
-                    "GPU memory",
-                    format!(
-                        "{} / {}",
-                        format_bytes(g.mem_used),
-                        format_bytes(g.mem_total)
-                    ),
+        let mem_label = if g.vendor == "NVIDIA" {
+            "dedicated GPU memory"
+        } else {
+            "shared system memory"
+        };
+        let mut stat_items: Vec<(&'static str, String)> = vec![
+            ("Utilization", format_pct(g.usage_pct)),
+            (
+                "GPU memory",
+                format!(
+                    "{} / {}",
+                    format_bytes(g.mem_used),
+                    format_bytes(g.mem_total)
                 ),
-                ("GPU processes", g.processes.to_string()),
-                (
-                    "Driver",
-                    format!("{} (kernel {})", g.driver, snap.host.kernel),
-                ),
-                ("Vendor", g.vendor.clone()),
-                (
-                    "PCI bus",
-                    if g.pci.is_empty() {
-                        "—".into()
-                    } else {
-                        g.pci.clone()
-                    },
-                ),
-                ("Adapter", g.name.clone()),
-                (
-                    "Engine busiest",
-                    g.engines
-                        .first()
-                        .map(|(n, p)| format!("{} {}", engine_name(n), format_pct(*p)))
-                        .unwrap_or_else(|| "—".into()),
-                ),
-            ],
-            pal,
-            2,
-        );
+            ),
+            ("GPU processes", g.processes.to_string()),
+        ];
+        if let Some(t) = g.temperature_c {
+            stat_items.push(("Temperature", format!("{t:.0} °C")));
+        }
+        match (g.power_draw_w, g.power_limit_w) {
+            (Some(draw), Some(limit)) => {
+                stat_items.push(("Power", format!("{draw:.0} / {limit:.0} W")))
+            }
+            (Some(draw), None) => stat_items.push(("Power", format!("{draw:.0} W"))),
+            _ => {}
+        }
+        if g.clock_core_mhz.is_some() || g.clock_mem_mhz.is_some() {
+            let core = g
+                .clock_core_mhz
+                .map(|v| format!("{v} MHz"))
+                .unwrap_or_else(|| "—".into());
+            let mem = g
+                .clock_mem_mhz
+                .map(|v| format!("{v} MHz"))
+                .unwrap_or_else(|| "—".into());
+            stat_items.push(("Clocks", format!("{core} core · {mem} memory")));
+        }
+        stat_items.extend([
+            (
+                "Driver",
+                format!("{} (kernel {})", g.driver, snap.host.kernel),
+            ),
+            ("Vendor", g.vendor.clone()),
+            (
+                "PCI bus",
+                if g.pci.is_empty() {
+                    "—".into()
+                } else {
+                    g.pci.clone()
+                },
+            ),
+            ("Adapter", g.name.clone()),
+            (
+                "Engine busiest",
+                g.engines
+                    .first()
+                    .map(|(n, p)| format!("{} {}", engine_name(n), format_pct(*p)))
+                    .unwrap_or_else(|| "—".into()),
+            ),
+        ]);
+        let stats = stat_grid(stat_items, pal, 2);
         v_flex()
             .gap_4()
             .w_full()
             .child(self.detail_heading(
                 "GPU 0".into(),
-                format!("{} · {} · shared system memory", g.name, g.vendor),
+                format!("{} · {} · {}", g.name, g.vendor, mem_label),
                 pal,
             ))
             .child(g1)

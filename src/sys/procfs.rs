@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::Instant;
 
 use super::desktop::{self, DesktopDb};
@@ -97,6 +98,33 @@ struct GpuMeta {
     driver: String,
     pci: String,
     mem_total: u64,
+}
+
+/// One GPU row parsed from `nvidia-smi`. Unlike the DRM `fdinfo` counters,
+/// this works with the proprietary NVIDIA driver and reports real utilization,
+/// dedicated VRAM, temperature, clocks and power.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NvidiaGpu {
+    pub(crate) pci: String,
+    pub(crate) name: String,
+    pub(crate) driver_version: String,
+    pub(crate) util_gpu: f32,
+    pub(crate) util_mem: f32,
+    pub(crate) util_enc: f32,
+    pub(crate) util_dec: f32,
+    pub(crate) temp_c: Option<f32>,
+    pub(crate) mem_used: u64,
+    pub(crate) mem_total: u64,
+    pub(crate) power_draw_w: Option<f32>,
+    pub(crate) power_limit_w: Option<f32>,
+    pub(crate) clock_core_mhz: Option<u32>,
+    pub(crate) clock_mem_mhz: Option<u32>,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct NvidiaProc {
+    pub(crate) gpu_pct: f32,
+    pub(crate) mem: u64,
 }
 
 pub struct Collector {
@@ -283,6 +311,18 @@ impl Collector {
             },
         };
 
+        // ---------- NVIDIA telemetry ----------
+        let nvidia_gpus = if self.gpus_meta.iter().any(|m| m.vendor == "NVIDIA") {
+            query_nvidia_gpus()
+        } else {
+            Vec::new()
+        };
+        let nvidia_procs = if nvidia_gpus.is_empty() {
+            HashMap::new()
+        } else {
+            query_nvidia_processes()
+        };
+
         // ---------- Processes ----------
         let pids = list_pids();
         let scan_gpu = !self.gpus_meta.is_empty();
@@ -304,11 +344,15 @@ impl Collector {
             };
             let (rss, private) = read_mem(pid);
             let (read_bytes, write_bytes) = read_io(pid);
-            let (handles, engines, gpu_mem) = if scan_gpu {
+            let (handles, engines, mut gpu_mem) = if scan_gpu {
                 scan_fdinfo(pid)
             } else {
                 (0, Vec::new(), 0)
             };
+            let nvidia_proc = nvidia_procs.get(&pid).copied();
+            if let Some(np) = nvidia_proc {
+                gpu_mem = np.mem;
+            }
 
             let ticks = st.utime + st.stime;
             let mut cpu_pct = 0.0f32;
@@ -341,11 +385,14 @@ impl Collector {
                     }
                 }
             }
+            if let Some(np) = nvidia_proc {
+                gpu_pct = np.gpu_pct;
+            }
             if scan_gpu {
                 for (name, t) in &engines {
                     *gpu_engine_totals.entry(name.clone()).or_insert(0) += *t;
                 }
-                if gpu_mem_value > 0 || !engines.is_empty() {
+                if gpu_mem_value > 0 || !engines.is_empty() || gpu_pct > 0.0 {
                     gpu_proc_count += 1;
                 }
             }
@@ -596,6 +643,7 @@ impl Collector {
         // ---------- GPU ----------
         let mut gpus = Vec::with_capacity(self.gpus_meta.len());
         let mut gpu_usage_total = 0.0f32;
+        let mut gpu_mem_total = 0.0f32;
         for meta in &self.gpus_meta {
             let mut overall = 0.0f32;
             let mut engines: Vec<(String, f32)> = Vec::new();
@@ -613,18 +661,55 @@ impl Collector {
                 }
             }
             engines.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            let mem_used: u64 = processes.iter().map(|p| p.gpu_mem).sum();
+            let mut name = meta.name.clone();
+            let mut driver = meta.driver.clone();
+            let mut mem_used: u64 = processes.iter().map(|p| p.gpu_mem).sum();
+            let mut mem_total = meta.mem_total;
+            let mut temperature_c = None;
+            let mut power_draw_w = None;
+            let mut power_limit_w = None;
+            let mut clock_core_mhz = None;
+            let mut clock_mem_mhz = None;
+            if let Some(nv) = match_nvidia_gpu(&nvidia_gpus, meta) {
+                overall = nv.util_gpu.clamp(0.0, 100.0);
+                engines = vec![
+                    ("graphics".to_string(), nv.util_gpu),
+                    ("memory".to_string(), nv.util_mem),
+                    ("encoder".to_string(), nv.util_enc),
+                    ("decoder".to_string(), nv.util_dec),
+                ];
+                name = nv.name.clone();
+                if !nv.driver_version.is_empty() {
+                    driver = if driver.is_empty() {
+                        nv.driver_version.clone()
+                    } else {
+                        format!("{} {}", driver, nv.driver_version)
+                    };
+                }
+                mem_used = nv.mem_used;
+                mem_total = nv.mem_total.max(1);
+                temperature_c = nv.temp_c;
+                power_draw_w = nv.power_draw_w;
+                power_limit_w = nv.power_limit_w;
+                clock_core_mhz = nv.clock_core_mhz;
+                clock_mem_mhz = nv.clock_mem_mhz;
+            }
             gpu_usage_total = gpu_usage_total.max(overall);
+            gpu_mem_total = gpu_mem_total.max(mem_used as f32);
             gpus.push(GpuStats {
                 key: meta.key.clone(),
-                name: meta.name.clone(),
+                name,
                 vendor: meta.vendor.clone(),
-                driver: meta.driver.clone(),
+                driver,
                 pci: meta.pci.clone(),
                 usage_pct: overall,
                 mem_used,
-                mem_total: meta.mem_total,
-                temperature_c: None,
+                mem_total,
+                temperature_c,
+                power_draw_w,
+                power_limit_w,
+                clock_core_mhz,
+                clock_mem_mhz,
                 engines,
                 processes: gpu_proc_count,
             });
@@ -689,6 +774,7 @@ impl Collector {
             push_series(&mut self.history.net_send, net_send_total as f32);
             push_series(&mut self.history.net_recv, net_recv_total as f32);
             push_series(&mut self.history.gpu, gpu_usage_total);
+            push_series(&mut self.history.gpu_mem, gpu_mem_total);
             if self.history.cpu_cores.len() != per_core.len() {
                 self.history.cpu_cores = vec![Vec::new(); per_core.len()];
             }
@@ -1662,6 +1748,186 @@ fn pci_name(vendor: &str, device: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Normalise a PCI bus id (`00000000:01:00.0` from nvidia-smi, `0000:01:00.0`
+/// from sysfs) to a comparable form.
+pub(crate) fn normalize_pci_bus(s: &str) -> String {
+    let s = s.trim().to_ascii_lowercase();
+    let Some((domain, rest)) = s.split_once(':') else {
+        return s;
+    };
+    let domain_num = u64::from_str_radix(domain, 16).unwrap_or(0);
+    format!("{domain_num:04x}:{rest}")
+}
+
+fn match_nvidia_gpu<'a>(gpus: &'a [NvidiaGpu], meta: &GpuMeta) -> Option<&'a NvidiaGpu> {
+    if gpus.is_empty() || meta.vendor != "NVIDIA" {
+        return None;
+    }
+    let pci = normalize_pci_bus(&meta.pci);
+    if !pci.is_empty() {
+        if let Some(g) = gpus.iter().find(|g| normalize_pci_bus(&g.pci) == pci) {
+            return Some(g);
+        }
+    }
+    if gpus.len() == 1 { gpus.first() } else { None }
+}
+
+fn run_nvidia_smi(args: &[&str]) -> Option<String> {
+    let out = Command::new("nvidia-smi").args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn csv_num(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.is_empty() || s.starts_with('[') || s.eq_ignore_ascii_case("N/A") || s == "-" {
+        return None;
+    }
+    s.parse::<f64>().ok()
+}
+
+const NVIDIA_GPU_QUERY_FULL: &[&str] = &[
+    "--query-gpu=name,driver_version,pci.bus_id,utilization.gpu,utilization.memory,utilization.encoder,utilization.decoder,temperature.gpu,memory.used,memory.total,power.draw,power.limit,clocks.current.graphics,clocks.current.memory",
+    "--format=csv,noheader,nounits",
+];
+const NVIDIA_GPU_QUERY_BASIC: &[&str] = &[
+    "--query-gpu=name,driver_version,pci.bus_id,utilization.gpu,memory.used,memory.total,temperature.gpu",
+    "--format=csv,noheader,nounits",
+];
+
+/// Parse `nvidia-smi --query-gpu=... --format=csv,noheader,nounits` output.
+/// `full` selects the 14-column query; otherwise the 7-column fallback.
+pub(crate) fn parse_nvidia_gpus(text: &str, full: bool) -> Vec<NvidiaGpu> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split(',').map(str::trim).collect();
+        if f.len() < 7 {
+            continue;
+        }
+        let util_gpu = csv_num(f[3]).unwrap_or(0.0) as f32;
+        let (
+            util_mem,
+            util_enc,
+            util_dec,
+            temp,
+            mem_used_mib,
+            mem_total_mib,
+            power_draw,
+            power_limit,
+            clock_core,
+            clock_mem,
+        ) = if full && f.len() >= 14 {
+            (
+                csv_num(f[4]).unwrap_or(0.0) as f32,
+                csv_num(f[5]).unwrap_or(0.0) as f32,
+                csv_num(f[6]).unwrap_or(0.0) as f32,
+                csv_num(f[7]),
+                csv_num(f[8]).unwrap_or(0.0),
+                csv_num(f[9]).unwrap_or(0.0),
+                csv_num(f[10]).map(|v| v as f32),
+                csv_num(f[11]).map(|v| v as f32),
+                csv_num(f[12]).map(|v| v.max(0.0) as u32),
+                csv_num(f[13]).map(|v| v.max(0.0) as u32),
+            )
+        } else {
+            (
+                0.0,
+                0.0,
+                0.0,
+                csv_num(f[6]),
+                csv_num(f[4]).unwrap_or(0.0),
+                csv_num(f[5]).unwrap_or(0.0),
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        out.push(NvidiaGpu {
+            pci: normalize_pci_bus(f[2]),
+            name: f[0].to_string(),
+            driver_version: f[1].to_string(),
+            util_gpu: util_gpu.clamp(0.0, 100.0),
+            util_mem: util_mem.clamp(0.0, 100.0),
+            util_enc: util_enc.clamp(0.0, 100.0),
+            util_dec: util_dec.clamp(0.0, 100.0),
+            temp_c: temp.map(|v| v as f32),
+            mem_used: (mem_used_mib.max(0.0) * 1024.0 * 1024.0) as u64,
+            mem_total: (mem_total_mib.max(0.0) * 1024.0 * 1024.0) as u64,
+            power_draw_w: power_draw,
+            power_limit_w: power_limit,
+            clock_core_mhz: clock_core,
+            clock_mem_mhz: clock_mem,
+        });
+    }
+    out
+}
+
+/// Parse `nvidia-smi --query-compute-apps=pid,used_gpu_memory` rows (MiB).
+pub(crate) fn parse_nvidia_compute_apps(text: &str, out: &mut HashMap<u32, NvidiaProc>) {
+    for line in text.lines() {
+        let mut parts = line.split(',').map(str::trim);
+        let (Some(pid), Some(mem)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        let Some(mib) = csv_num(mem) else { continue };
+        let e = out.entry(pid).or_default();
+        e.mem = e.mem.max((mib.max(0.0) * 1024.0 * 1024.0) as u64);
+    }
+}
+
+/// Parse `nvidia-smi pmon -c 1` rows. The columns are
+/// `gpu pid type sm% mem% enc% dec% jpg% ofa% command...`; `-` means idle.
+pub(crate) fn parse_nvidia_pmon(text: &str, out: &mut HashMap<u32, NvidiaProc>) {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 7 {
+            continue;
+        }
+        let Ok(pid) = f[1].parse::<u32>() else {
+            continue;
+        };
+        let sm = csv_num(f[3]).unwrap_or(0.0) as f32;
+        let e = out.entry(pid).or_default();
+        e.gpu_pct = e.gpu_pct.max(sm.clamp(0.0, 100.0));
+    }
+}
+
+fn query_nvidia_gpus() -> Vec<NvidiaGpu> {
+    if let Some(text) = run_nvidia_smi(NVIDIA_GPU_QUERY_FULL) {
+        let parsed = parse_nvidia_gpus(&text, true);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    run_nvidia_smi(NVIDIA_GPU_QUERY_BASIC)
+        .map(|text| parse_nvidia_gpus(&text, false))
+        .unwrap_or_default()
+}
+
+fn query_nvidia_processes() -> HashMap<u32, NvidiaProc> {
+    let mut out: HashMap<u32, NvidiaProc> = HashMap::new();
+    if let Some(text) = run_nvidia_smi(&[
+        "--query-compute-apps=pid,used_gpu_memory",
+        "--format=csv,noheader,nounits",
+    ]) {
+        parse_nvidia_compute_apps(&text, &mut out);
+    }
+    if let Some(text) = run_nvidia_smi(&["pmon", "-c", "1"]) {
+        parse_nvidia_pmon(&text, &mut out);
+    }
+    out
 }
 
 fn discover_gpus(mem_total: u64) -> Vec<GpuMeta> {

@@ -208,3 +208,67 @@ fn ends_a_real_child_process() {
     let status = child.wait().expect("reap child");
     assert!(!status.success());
 }
+
+#[test]
+fn parses_nvidia_smi_gpu_output() {
+    use crate::sys::procfs::{normalize_pci_bus, parse_nvidia_gpus};
+
+    assert_eq!(normalize_pci_bus("00000000:01:00.0"), "0000:01:00.0");
+    assert_eq!(normalize_pci_bus("0000:01:00.0"), "0000:01:00.0");
+
+    let text = "NVIDIA GeForce RTX 3090, 595.99.02, 00000000:01:00.0, 33, 11, 2, 1, 43, 1025, 24576, 37.19, 350.00, 225, 405\n";
+    let gpus = parse_nvidia_gpus(text, true);
+    assert_eq!(gpus.len(), 1);
+    let g = &gpus[0];
+    assert_eq!(g.name, "NVIDIA GeForce RTX 3090");
+    assert_eq!(g.driver_version, "595.99.02");
+    assert_eq!(g.pci, "0000:01:00.0");
+    assert_eq!(g.util_gpu, 33.0);
+    assert_eq!(g.util_mem, 11.0);
+    assert_eq!(g.util_enc, 2.0);
+    assert_eq!(g.util_dec, 1.0);
+    assert_eq!(g.temp_c, Some(43.0));
+    assert_eq!(g.mem_used, 1025 * 1024 * 1024);
+    assert_eq!(g.mem_total, 24576 * 1024 * 1024);
+    assert_eq!(g.power_draw_w, Some(37.19));
+    assert_eq!(g.power_limit_w, Some(350.0));
+    assert_eq!(g.clock_core_mhz, Some(225));
+    assert_eq!(g.clock_mem_mhz, Some(405));
+
+    // Basic 7-column fallback query.
+    let basic = "NVIDIA GeForce RTX 3060, 550.54.14, 00000000:01:00.0, 5, 400, 12288, 38\n";
+    let gpus = parse_nvidia_gpus(basic, false);
+    let g = &gpus[0];
+    assert_eq!(g.util_gpu, 5.0);
+    assert_eq!(g.mem_used, 400 * 1024 * 1024);
+    assert_eq!(g.mem_total, 12288 * 1024 * 1024);
+    assert_eq!(g.temp_c, Some(38.0));
+    assert_eq!(g.power_draw_w, None);
+
+    // Unsupported fields come back as [N/A] / [Not Supported] / N/A.
+    let partial = "NVIDIA GeForce RTX 3060, 550.54.14, 00000000:01:00.0, 5, [N/A], [Not Supported], N/A, [N/A], 400, 12288, [N/A], [N/A], N/A, N/A\n";
+    let gpus = parse_nvidia_gpus(partial, true);
+    assert_eq!(gpus.len(), 1);
+    assert_eq!(gpus[0].util_mem, 0.0);
+    assert_eq!(gpus[0].temp_c, None);
+    assert_eq!(gpus[0].power_draw_w, None);
+    assert_eq!(gpus[0].clock_core_mhz, None);
+    assert_eq!(gpus[0].mem_used, 400 * 1024 * 1024);
+}
+
+#[test]
+fn parses_nvidia_smi_process_output() {
+    use crate::sys::procfs::{parse_nvidia_compute_apps, parse_nvidia_pmon};
+
+    let mut procs = std::collections::HashMap::new();
+    parse_nvidia_compute_apps("7124, 83\n25905, 39\n999, N/A\nbad, 12\n", &mut procs);
+    assert_eq!(procs[&7124].mem, 83 * 1024 * 1024);
+    assert_eq!(procs[&25905].mem, 39 * 1024 * 1024);
+    assert!(!procs.contains_key(&999));
+
+    let pmon = "# gpu pid type sm mem enc dec jpg ofa command\n    0    3067     G     29     12      -      -      -      -    gnome-shell\n    0    7124   C+G      -      -      -      -      -      -    blender\n";
+    parse_nvidia_pmon(pmon, &mut procs);
+    assert_eq!(procs[&3067].gpu_pct, 29.0);
+    assert_eq!(procs[&7124].gpu_pct, 0.0);
+    assert_eq!(procs[&7124].mem, 83 * 1024 * 1024);
+}

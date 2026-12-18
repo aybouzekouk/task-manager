@@ -10,7 +10,7 @@
 
 ![Task Manager — Processes page](docs/screenshots/processes.png)
 
-> Every number in the screenshots is real data from `/proc`, `/sys` and `systemd` on an Ubuntu 24.04 ThinkPad.
+> Every number in the screenshots is real data from `/proc`, `/sys`, `systemd` and `nvidia-smi` on Ubuntu 24.04 (Intel iGPU and NVIDIA GeForce RTX 3090).
 
 ## Table of contents
 
@@ -33,6 +33,10 @@
 |---|---|
 | ![CPU performance](docs/screenshots/performance-cpu.png) | ![GPU performance](docs/screenshots/performance-gpu-dark.png) |
 
+| NVIDIA GPU (dark) | NVIDIA GPU (light) |
+|---|---|
+| ![NVIDIA GPU performance dark](docs/screenshots/nvidia-gpu-dark.png) | ![NVIDIA GPU performance light](docs/screenshots/nvidia-gpu.png) |
+
 | Processes (dark) | Details |
 |---|---|
 | ![Processes dark](docs/screenshots/processes-dark.png) | ![Details](docs/screenshots/details.png) |
@@ -53,7 +57,7 @@
 |---|---|
 | ![Context menu](docs/screenshots/processes-context-menu.png) | ![Properties](docs/screenshots/properties-dark.png) |
 
-More: [App history](docs/screenshots/app-history.png) · [Users](docs/screenshots/users.png) · [Performance dark](docs/screenshots/performance-dark.png)
+More: [App history](docs/screenshots/app-history.png) · [Users](docs/screenshots/users.png) · [Performance dark](docs/screenshots/performance-dark.png) · [Processes with NVIDIA GPU usage](docs/screenshots/nvidia-processes-dark.png)
 
 ## Features
 
@@ -81,8 +85,12 @@ More: [App history](docs/screenshots/app-history.png) · [Users](docs/screenshot
   - **Disk** — active time, read/write transfer rate, capacity, model, IOPS,
     temperature, response time.
   - **Network** — send/receive throughput, adapter details, link speed, totals.
-  - **GPU** — utilization and memory graphs plus per-engine busy bars parsed from
-    DRM `fdinfo` (`render`, `copy`, `video`, `video-enhance`, `compute`).
+  - **GPU** — utilization and real memory-usage graphs plus per-engine busy bars.
+    Intel/AMD GPUs are read from DRM `fdinfo` (`render`, `copy`, `video`,
+    `video-enhance`, `compute`); NVIDIA GPUs on the proprietary driver are
+    queried through `nvidia-smi` and add dedicated VRAM, graphics/memory/encoder/
+    decoder engines, temperature, power draw and core/memory clocks, with
+    per-process GPU usage from `nvidia-smi pmon` and compute-app memory accounting.
 
 ### More pages
 - **App history** — cumulative CPU time per app since Task Manager started.
@@ -110,6 +118,7 @@ More: [App history](docs/screenshots/app-history.png) · [Users](docs/screenshot
 
 - **OS:** Ubuntu 24.04 (or a similar modern distribution) with a Wayland or X11
   session and a working Vulkan driver (Mesa on Intel/AMD, NVIDIA proprietary).
+  NVIDIA GPU telemetry uses `nvidia-smi` from the driver package.
 - **Toolchain:** Rust **1.100 or newer** (required by GPUI Kit 1.0).
 - **Build packages** (per the [GPUI Kit installation guide](https://gpui-kit.com/docs/installation)):
 
@@ -195,6 +204,7 @@ src/
 └── sys/
     ├── mod.rs         snapshot types, Sampler thread, ring-buffer history
     ├── procfs.rs      /proc + /sys collector (CPU, memory, disk, net, GPU, processes)
+    │                  plus `nvidia-smi` queries for NVIDIA GPU telemetry
     ├── desktop.rs     .desktop database, icons, autostart toggling
     ├── services.rs    systemd service inventory
     └── actions.rs     signals, nice, efficiency mode, affinity, launch, systemctl
@@ -248,21 +258,28 @@ Docs: [gpui-kit.com](https://gpui-kit.com) · [Components](https://gpui-kit.com/
   without elevation. Processes you own work directly.
 - Efficiency mode sets the process to `nice 19`; raising priority above normal and
   realtime scheduling need `CAP_SYS_NICE` and report access denied otherwise.
-- GPU utilization is derived from DRM client `fdinfo` counters, which are only
-  readable for your own processes, so the GPU figure is a lower bound.
+- On Intel/AMD, GPU utilization is derived from DRM client `fdinfo` counters,
+  which are only readable for your own processes, so the GPU figure is a lower
+  bound. On NVIDIA, the proprietary driver does not expose those counters; the
+  sampler instead queries `nvidia-smi` for device-wide utilization, dedicated
+  VRAM, engines, temperature, clocks and power draw, and `nvidia-smi pmon` /
+  compute-app accounting for per-process GPU usage. Per-process utilization is
+  sampled, so short bursts can be missed, and graphics-only processes may not
+  report memory usage.
 - Linux does not expose per-process network throughput without eBPF/tcp_diag, so
   the per-process Network column shows `—`; adapter throughput is real.
 - Service start/stop/restart runs `pkexec systemctl …`, so polkit may ask for
   authentication.
 - Enabling or disabling a startup app writes or edits a file in
   `~/.config/autostart`; the original user entry is restored when re-enabled.
-- Verified on GNOME (Wayland and X11) with an Intel iGPU. Other desktops and
-  dGPUs should work through the same kernel interfaces, but are less tested.
+- Verified on GNOME (Wayland and X11) with an Intel iGPU and an NVIDIA GeForce
+  RTX 3090 (proprietary driver 595). Other desktops and dGPUs should work
+  through the same interfaces, but are less tested.
 
 ## Testing
 
 ```bash
-cargo test            # 9 unit + backend integration tests
+cargo test            # 11 unit + backend integration tests
 cargo fmt --check     # formatting
 cargo build --release # release binary
 ```
