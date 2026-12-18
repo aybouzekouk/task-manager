@@ -1,6 +1,7 @@
 //! Persisted user preferences (`~/.config/task-manager/settings.json`).
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -19,6 +20,14 @@ pub struct Settings {
     pub confirm_end_task: bool,
     pub window_width: f32,
     pub window_height: f32,
+    /// Processes table column order (column keys, left to right).
+    pub proc_column_order: Vec<String>,
+    /// Processes table column widths in pixels, keyed by column key.
+    pub proc_column_widths: HashMap<String, f32>,
+    /// Details table column order (column keys, left to right).
+    pub detail_column_order: Vec<String>,
+    /// Details table column widths in pixels, keyed by column key.
+    pub detail_column_widths: HashMap<String, f32>,
 }
 
 impl Default for Settings {
@@ -32,6 +41,10 @@ impl Default for Settings {
             confirm_end_task: false,
             window_width: 1280.0,
             window_height: 860.0,
+            proc_column_order: crate::columns::default_proc_order(),
+            proc_column_widths: crate::columns::default_proc_widths(),
+            detail_column_order: crate::columns::default_detail_order(),
+            detail_column_widths: crate::columns::default_detail_widths(),
         }
     }
 }

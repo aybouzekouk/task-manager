@@ -9,6 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Customizable table columns** on the Processes and Details pages: drag header
+  dividers to resize columns, drag headers to reorder them (Memory before CPU,
+  etc.), double-click a divider to reset its width, and right-click a header to
+  reset that column or all columns. Column order and widths persist in
+  `~/.config/task-manager/settings.json`, invalid or outdated settings are
+  normalized on load, and wide tables scroll horizontally with the header pinned
+  to the rows beneath it. Added unit tests for layout normalization, clamping,
+  reordering, reset and settings round-trips.
 - **NVIDIA GPU support**: GPUs on the NVIDIA proprietary driver are queried
   through `nvidia-smi`, since the driver exposes no DRM `fdinfo` counters. The
   GPU page now shows live utilization, dedicated VRAM, Graphics/Memory/Encoder/

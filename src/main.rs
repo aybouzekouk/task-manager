@@ -2,6 +2,7 @@
 //! built on GPUI Kit (gpui-kit.com).
 
 mod app;
+mod columns;
 mod pages_perf;
 mod pages_processes;
 mod pages_settings;

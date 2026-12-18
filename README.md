@@ -57,6 +57,10 @@
 |---|---|
 | ![Context menu](docs/screenshots/processes-context-menu.png) | ![Properties](docs/screenshots/properties-dark.png) |
 
+| Custom columns (Memory before CPU) | Custom columns on Details |
+|---|---|
+| ![Custom processes columns](docs/screenshots/custom-columns.png) | ![Custom details columns](docs/screenshots/custom-columns-details.png) |
+
 More: [App history](docs/screenshots/app-history.png) · [Users](docs/screenshots/users.png) · [Performance dark](docs/screenshots/performance-dark.png) · [Processes with NVIDIA GPU usage](docs/screenshots/nvidia-processes-dark.png)
 
 ## Features
@@ -70,6 +74,11 @@ More: [App history](docs/screenshots/app-history.png) · [Users](docs/screenshot
   icons through XDG `.desktop` files. Expand an app to see its processes.
 - Sorting on every column, and full-text search across name, command line,
   executable, user, systemd unit and PID.
+- **Customizable columns** (also on Details): drag the divider between headers to
+  resize a column, drag a header to reorder columns, double-click a divider to
+  reset that column's width, or right-click a header to reset one column or all
+  columns. Order and widths persist across restarts. Tables scroll horizontally
+  when the columns no longer fit.
 - Right-click menu: **End task**, **Efficiency mode**, **Suspend / Resume**,
   **Go to details**, **Properties**, **Open file location**, **Search online**,
   **Copy command line**, **Copy PID**.
@@ -185,6 +194,10 @@ launcher, icon and license. Download it from the
 - **Double-click** an app to expand it; double-click a process on Details to open
   its properties; double-click a startup app or service to toggle it.
 - **Right-click** any process, app, startup entry or service for its context menu.
+- **Columns** (Processes and Details): drag a header divider to resize, drag a
+  header to reorder, double-click a divider to reset its width, or right-click a
+  header to reset one or all columns. The layout is saved to
+  `~/.config/task-manager/settings.json`.
 - The **⋮** button in the title bar opens refresh, settings, shortcuts and about.
 
 ## How it works
@@ -193,6 +206,7 @@ launcher, icon and license. Download it from the
 src/
 ├── main.rs            window creation, key bindings, entry point
 ├── app.rs             TaskManagerApp state, polling, commands, dialogs
+├── columns.rs         customizable table columns: model, ordering, widths
 ├── view.rs            title bar, navigation rail, status bar, page dispatch
 ├── pages_processes.rs Processes page (cards, table, virtual rows, context menus)
 ├── pages_perf.rs      Performance page (tiles + GPUI Kit AreaChart details)

@@ -272,3 +272,186 @@ fn parses_nvidia_smi_process_output() {
     assert_eq!(procs[&7124].gpu_pct, 0.0);
     assert_eq!(procs[&7124].mem, 83 * 1024 * 1024);
 }
+
+#[test]
+fn column_layout_normalizes_order_and_clamps_widths() {
+    use crate::columns::{ColumnLayout, ProcColumn};
+    use std::collections::HashMap;
+
+    let order = vec![
+        "gpu".to_string(),
+        "bogus".to_string(),
+        "gpu".to_string(),
+        "cpu".to_string(),
+    ];
+    let mut widths = HashMap::new();
+    widths.insert("name".to_string(), 5.0); // below the Name minimum
+    widths.insert("cpu".to_string(), 1.0e9); // above MAX_COL_WIDTH
+    widths.insert("memory".to_string(), f32::NAN); // garbage -> default
+    widths.insert("unknown".to_string(), 123.0);
+    let layout = ColumnLayout::<ProcColumn>::from_settings(&order, &widths);
+
+    // Unknown/duplicate keys are dropped; missing columns are appended in
+    // their default order.
+    assert_eq!(
+        layout.order_keys(),
+        vec!["gpu", "cpu", "name", "status", "memory", "disk", "network"]
+    );
+    assert_eq!(layout.width_f32(ProcColumn::Name), 140.0);
+    assert_eq!(layout.width_f32(ProcColumn::Cpu), 1400.0);
+    assert_eq!(layout.width_f32(ProcColumn::Memory), 106.0);
+    assert_eq!(layout.width_f32(ProcColumn::Disk), 94.0);
+}
+
+#[test]
+fn column_layout_reorders_headers_and_resets() {
+    use crate::columns::{Column as _, ColumnLayout, ProcColumn};
+
+    let mut layout = ColumnLayout::<ProcColumn>::default_layout();
+    // Gap 2 is the boundary between Status and CPU.
+    let cpu_x = layout.gap_offset(2);
+    assert_eq!(cpu_x, 500.0 + 68.0);
+
+    // Pointer in the left half of CPU: Memory (currently after CPU) would
+    // drop before CPU.
+    let gap = layout.reorder_gap(cpu_x + 10.0, "memory");
+    assert_eq!(gap, Some(2));
+    assert!(layout.move_to_gap("memory", gap.unwrap()));
+    assert_eq!(
+        &layout.order()[..4],
+        &[
+            ProcColumn::Name,
+            ProcColumn::Status,
+            ProcColumn::Memory,
+            ProcColumn::Cpu
+        ]
+    );
+
+    // Dropping a column within its own left or right half is a no-op.
+    let memory_x = layout.gap_offset(2);
+    assert_eq!(layout.reorder_gap(memory_x + 5.0, "memory"), None);
+    assert_eq!(layout.reorder_gap(memory_x + 90.0, "memory"), None);
+    // Unknown column or unknown key cannot be moved.
+    assert_eq!(layout.reorder_gap(memory_x, "bogus"), None);
+    assert!(!layout.move_to_gap("bogus", 0));
+    // Dropping to the trailing gap moves a column to the end.
+    let end_gap = layout.order().len();
+    assert!(layout.move_to_gap("name", end_gap));
+    assert_eq!(layout.order().last(), Some(&ProcColumn::Name));
+
+    // Width edits clamp and report whether the value changed.
+    assert!(layout.set_width_by_key("name", 10.0));
+    assert_eq!(layout.width_f32(ProcColumn::Name), 140.0);
+    assert!(!layout.set_width_by_key("name", 10.1));
+    assert!(!layout.set_width_by_key("bogus", 100.0));
+    assert!(layout.set_width_by_key("cpu", 80.04));
+    assert_eq!(layout.width_map()["cpu"], 80.0);
+
+    // Reset one column, then everything.
+    assert!(layout.reset_width_by_key("cpu"));
+    assert_eq!(layout.width_f32(ProcColumn::Cpu), 78.0);
+    assert!(!layout.reset_width_by_key("cpu"));
+    layout.reset();
+    assert_eq!(layout.order(), ProcColumn::ALL);
+    assert_eq!(layout.total_width(), 1008.0);
+}
+
+#[test]
+fn detail_column_layout_defaults_and_reorder() {
+    use crate::columns::{ColumnLayout, DetailColumn};
+
+    let mut layout = ColumnLayout::<DetailColumn>::default_layout();
+    assert_eq!(
+        layout.order_keys(),
+        vec![
+            "name",
+            "pid",
+            "status",
+            "user",
+            "cpu",
+            "memory",
+            "description",
+            "handles",
+            "threads",
+            "priority"
+        ]
+    );
+    assert_eq!(layout.total_width(), 1008.0);
+
+    let cpu_x = layout.gap_offset(4);
+    let gap = layout.reorder_gap(cpu_x + 4.0, "memory");
+    assert_eq!(gap, Some(4));
+    assert!(layout.move_to_gap("memory", 4));
+    assert_eq!(layout.order()[4], DetailColumn::Memory);
+    assert_eq!(layout.order()[5], DetailColumn::Cpu);
+}
+
+#[test]
+fn settings_roundtrip_and_legacy_defaults_for_columns() {
+    use crate::columns::{ColumnLayout, ProcColumn};
+    use crate::settings::Settings;
+
+    let mut layout = ColumnLayout::<ProcColumn>::default_layout();
+    assert!(layout.move_to_gap("memory", 2));
+    assert!(layout.set_width_by_key("cpu", 123.46));
+
+    let mut settings = Settings::default();
+    settings.proc_column_order = layout.order_keys();
+    settings.proc_column_widths = layout.width_map();
+    let json = serde_json::to_string(&settings).unwrap();
+    let back: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.proc_column_order, layout.order_keys());
+    assert_eq!(back.proc_column_widths["cpu"], 123.5);
+    assert_eq!(back.proc_column_widths["name"], 500.0);
+    assert_eq!(
+        back.detail_column_order,
+        crate::columns::default_detail_order()
+    );
+    assert_eq!(
+        back.detail_column_widths,
+        crate::columns::default_detail_widths()
+    );
+
+    // Settings written before column customization existed still load.
+    let legacy = r#"{
+        "theme": "dark",
+        "speed_ms": 500,
+        "start_page": "details",
+        "always_on_top": false,
+        "compact_nav": false,
+        "confirm_end_task": false,
+        "window_width": 1280.0,
+        "window_height": 860.0
+    }"#;
+    let parsed: Settings = serde_json::from_str(legacy).unwrap();
+    assert_eq!(
+        parsed.proc_column_order,
+        crate::columns::default_proc_order()
+    );
+    assert_eq!(
+        parsed.proc_column_widths,
+        crate::columns::default_proc_widths()
+    );
+    assert_eq!(
+        parsed.detail_column_order,
+        crate::columns::default_detail_order()
+    );
+    assert_eq!(
+        parsed.detail_column_widths,
+        crate::columns::default_detail_widths()
+    );
+    assert_eq!(parsed.theme, "dark");
+
+    // A partial column map falls back to defaults for the missing keys.
+    let partial = r#"{"proc_column_order": ["cpu", "name"], "proc_column_widths": {"cpu": 90.0}}"#;
+    let parsed: Settings = serde_json::from_str(partial).unwrap();
+    assert_eq!(parsed.proc_column_order, vec!["cpu", "name"]);
+    let layout = ColumnLayout::<ProcColumn>::from_settings(
+        &parsed.proc_column_order,
+        &parsed.proc_column_widths,
+    );
+    assert_eq!(layout.width_f32(ProcColumn::Cpu), 90.0);
+    assert_eq!(layout.width_f32(ProcColumn::Name), 500.0);
+    assert_eq!(layout.order()[0], ProcColumn::Cpu);
+    assert_eq!(layout.order()[1], ProcColumn::Name);
+}

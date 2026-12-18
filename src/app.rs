@@ -16,6 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
+use crate::columns::{ColumnLayout, DetailColumn, ProcColumn, ResizeOrigin};
 use crate::settings::Settings;
 use crate::sys::{
     self, ProcGroup, ProcessInfo, ServiceInfo, Snapshot, StartupApp, actions, desktop,
@@ -366,6 +367,18 @@ pub struct TaskManagerApp {
     pub perf_scroll: ScrollHandle,
     pub cores_scroll: ScrollHandle,
     pub settings_scroll: ScrollHandle,
+    /// Processes table columns: order and widths, user-customizable.
+    pub proc_cols: ColumnLayout<ProcColumn>,
+    /// Details table columns: order and widths, user-customizable.
+    pub detail_cols: ColumnLayout<DetailColumn>,
+    pub proc_resize: Option<ResizeOrigin>,
+    pub detail_resize: Option<ResizeOrigin>,
+    /// Insertion gap (column index) for an in-progress header drag.
+    pub proc_col_gap: Option<usize>,
+    pub detail_col_gap: Option<usize>,
+    /// Horizontal scroll for the table header + rows (they scroll together).
+    pub proc_hscroll: ScrollHandle,
+    pub detail_hscroll: ScrollHandle,
     pub run_task_input: Entity<InputState>,
     pub run_task_admin: bool,
     pub affinity_input: Entity<InputState>,
@@ -450,6 +463,15 @@ impl TaskManagerApp {
 
         let (job_tx, job_rx) = std::sync::mpsc::channel();
 
+        let proc_cols = ColumnLayout::<ProcColumn>::from_settings(
+            &settings.proc_column_order,
+            &settings.proc_column_widths,
+        );
+        let detail_cols = ColumnLayout::<DetailColumn>::from_settings(
+            &settings.detail_column_order,
+            &settings.detail_column_widths,
+        );
+
         let mut app = Self {
             sampler,
             snapshot,
@@ -481,6 +503,14 @@ impl TaskManagerApp {
             perf_scroll: ScrollHandle::new(),
             cores_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
+            proc_cols,
+            detail_cols,
+            proc_resize: None,
+            detail_resize: None,
+            proc_col_gap: None,
+            detail_col_gap: None,
+            proc_hscroll: ScrollHandle::new(),
+            detail_hscroll: ScrollHandle::new(),
             run_task_input,
             run_task_admin: false,
             affinity_input,
@@ -1046,6 +1076,66 @@ impl TaskManagerApp {
         self.settings.speed_ms = speed_ms;
         self.settings.save();
         self.sampler.set_interval(speed_ms);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Table column customization
+    // ------------------------------------------------------------------
+
+    pub fn persist_proc_columns(&mut self) {
+        self.settings.proc_column_order = self.proc_cols.order_keys();
+        self.settings.proc_column_widths = self.proc_cols.width_map();
+        self.settings.save();
+    }
+
+    pub fn persist_detail_columns(&mut self) {
+        self.settings.detail_column_order = self.detail_cols.order_keys();
+        self.settings.detail_column_widths = self.detail_cols.width_map();
+        self.settings.save();
+    }
+
+    pub fn finish_proc_resize(&mut self, cx: &mut Context<Self>) {
+        if self.proc_resize.take().is_some() {
+            self.persist_proc_columns();
+            cx.notify();
+        }
+    }
+
+    pub fn finish_detail_resize(&mut self, cx: &mut Context<Self>) {
+        if self.detail_resize.take().is_some() {
+            self.persist_detail_columns();
+            cx.notify();
+        }
+    }
+
+    pub fn reset_proc_column_width(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.proc_cols.reset_width_by_key(key) {
+            self.persist_proc_columns();
+        }
+        cx.notify();
+    }
+
+    pub fn reset_detail_column_width(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.detail_cols.reset_width_by_key(key) {
+            self.persist_detail_columns();
+        }
+        cx.notify();
+    }
+
+    pub fn reset_proc_columns(&mut self, cx: &mut Context<Self>) {
+        self.proc_cols.reset();
+        self.proc_resize = None;
+        self.proc_col_gap = None;
+        self.persist_proc_columns();
+        cx.notify();
+    }
+
+    pub fn reset_detail_columns(&mut self, cx: &mut Context<Self>) {
+        self.detail_cols.reset();
+        self.detail_resize = None;
+        self.detail_col_gap = None;
+        self.persist_detail_columns();
         cx.notify();
     }
 

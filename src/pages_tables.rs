@@ -14,6 +14,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::*;
+use crate::columns::{
+    Column as _, ColumnDrag, ColumnTable, DetailColumn, ResizeDrag, ResizeOrigin, TABLE_PAD_LEFT,
+    TABLE_PAD_RIGHT,
+};
 use crate::pages_processes::{ProcTarget, generic_proc_icon, proc_context_menu};
 use crate::sys::actions;
 use crate::theme::Palette;
@@ -37,7 +41,179 @@ fn dot(color: Hsla) -> Div {
     div().size(px(7.)).rounded_full().bg(color).flex_shrink_0()
 }
 
+fn detail_sort_key(col: DetailColumn) -> DetailsSort {
+    match col {
+        DetailColumn::Name => DetailsSort::Name,
+        DetailColumn::Pid => DetailsSort::Pid,
+        DetailColumn::Status => DetailsSort::Status,
+        DetailColumn::User => DetailsSort::User,
+        DetailColumn::Cpu => DetailsSort::Cpu,
+        DetailColumn::Memory => DetailsSort::Memory,
+        DetailColumn::Description => DetailsSort::Description,
+        DetailColumn::Handles => DetailsSort::Handles,
+        DetailColumn::Threads => DetailsSort::Threads,
+        DetailColumn::Priority => DetailsSort::Priority,
+    }
+}
+
 impl TaskManagerApp {
+    fn detail_header_cell(
+        &self,
+        col: DetailColumn,
+        width: Pixels,
+        pal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = col.key();
+        let label = col.label();
+        let sort_key = detail_sort_key(col);
+        let active = self.dv.sort == sort_key;
+        let label_color = if active { pal.text } else { pal.text_secondary };
+
+        let mut cell = h_flex()
+            .id(format!("detail-head-{key}"))
+            .size_full()
+            .items_center()
+            .cursor_pointer()
+            .hover(|s| s.text_color(pal.text))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_details_sort(sort_key, cx)))
+            .on_drag(
+                ColumnDrag {
+                    table: ColumnTable::Details,
+                    key: key.to_string(),
+                    label: label.to_string(),
+                    width,
+                },
+                |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                },
+            );
+
+        if col.right_aligned() {
+            cell = cell.justify_end().pr_2().gap_1();
+        } else {
+            cell = cell.pl_1().gap_1();
+        }
+        cell = cell.child(
+            div()
+                .text_size(px(12.))
+                .font_medium()
+                .text_color(label_color)
+                .child(label),
+        );
+        if active {
+            cell = cell.child(icon(
+                if self.dv.desc {
+                    I::ChevronDown
+                } else {
+                    I::ChevronUp
+                },
+                12.,
+                pal.accent,
+            ));
+        }
+
+        let view_cm = cx.entity().clone();
+        let view_all = cx.entity().clone();
+        let key_cm = key.to_string();
+        let cell = cell.context_menu(move |menu, window, _cx| {
+            let view_cm = view_cm.clone();
+            let view_all = view_all.clone();
+            let key_cm = key_cm.clone();
+            menu.item(
+                PopupMenuItem::new("Reset column width").on_click(window.listener_for(
+                    &view_cm,
+                    move |this: &mut TaskManagerApp, _, _, cx| {
+                        this.reset_detail_column_width(&key_cm, cx)
+                    },
+                )),
+            )
+            .item(PopupMenuItem::new("Reset all columns").on_click(
+                window.listener_for(&view_all, |this: &mut TaskManagerApp, _, _, cx| {
+                    this.reset_detail_columns(cx)
+                }),
+            ))
+        });
+
+        let group_id = format!("detail-resize-group-{key}");
+        let key_origin = key.to_string();
+        let handle = h_flex()
+            .id(format!("detail-resize-{key}"))
+            .group(group_id.clone())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-3.5))
+            .w(px(7.))
+            .justify_center()
+            .items_center()
+            .occlude()
+            .cursor_col_resize()
+            .on_drag(ResizeDrag(ColumnTable::Details), |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| *drag)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    if e.click_count == 2 {
+                        if this.detail_cols.reset_width(col) {
+                            this.persist_detail_columns();
+                        }
+                        this.detail_resize = None;
+                        cx.notify();
+                        return;
+                    }
+                    this.detail_resize = Some(ResizeOrigin {
+                        key: key_origin.clone(),
+                        origin_x: e.position.x,
+                        start_width: this.detail_cols.width_f32(col),
+                    });
+                }),
+            )
+            .on_drag_move(
+                cx.listener(move |this, e: &DragMoveEvent<ResizeDrag>, _, cx| {
+                    if e.drag(cx).0 != ColumnTable::Details {
+                        return;
+                    }
+                    let Some(origin) = this.detail_resize.clone() else {
+                        return;
+                    };
+                    let width =
+                        origin.start_width + (e.event.position.x - origin.origin_x).as_f32();
+                    if this.detail_cols.set_width_by_key(&origin.key, width) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_detail_resize(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_detail_resize(cx)),
+            )
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(16.))
+                    .rounded_full()
+                    .bg(pal.border)
+                    .group_hover(group_id, |s| s.bg(pal.accent)),
+            );
+
+        div()
+            .relative()
+            .w(width)
+            .h_full()
+            .flex_shrink_0()
+            .child(cell)
+            .child(handle)
+            .into_any_element()
+    }
+
     // ==================================================================
     // Details
     // ==================================================================
@@ -111,184 +287,134 @@ impl TaskManagerApp {
                     ),
             );
 
-        let hdr = |label: &'static str,
-                   key: DetailsSort,
-                   width: Option<Pixels>,
-                   flex: Option<f32>,
-                   right: bool,
-                   this: &Self,
-                   pal: &Palette,
-                   cx: &mut Context<Self>| {
-            let active = this.dv.sort == key;
-            let mut c = h_flex()
-                .id(format!("details-sort-{label}"))
-                .h_full()
-                .items_center()
-                .gap_1()
-                .flex_shrink_0()
-                .cursor_pointer()
-                .when_some(width, |e, w| e.w(w))
-                .when_some(flex, |e, f| e.flex_1().min_w_0())
-                .when(right, |e| e.justify_end().pr_2())
-                .when(!right, |e| e.pl_1())
-                .hover(|s| s.text_color(pal.text))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_details_sort(key, cx)))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_medium()
-                        .text_color(if active { pal.text } else { pal.text_secondary })
-                        .child(label),
-                );
-            if active {
-                c = c.child(icon(
-                    if this.dv.desc {
-                        I::ChevronDown
-                    } else {
-                        I::ChevronUp
-                    },
-                    12.,
-                    pal.accent,
-                ));
-            }
-            c
-        };
-
-        let table_header = h_flex()
+        let mut table_header = h_flex()
+            .id("detail-table-header")
+            .relative()
             .w_full()
             .h(px(32.))
-            .px_5()
-            .pr_7()
+            .flex_shrink_0()
             .items_center()
             .border_b_1()
             .border_color(pal.divider)
-            .child(hdr(
-                "Name",
-                DetailsSort::Name,
-                None,
-                Some(1.4),
-                false,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "PID",
-                DetailsSort::Pid,
-                Some(px(62.)),
-                None,
-                false,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "Status",
-                DetailsSort::Status,
-                Some(px(82.)),
-                None,
-                false,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "User name",
-                DetailsSort::User,
-                Some(px(92.)),
-                None,
-                false,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "CPU",
-                DetailsSort::Cpu,
-                Some(px(58.)),
-                None,
-                true,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "Memory",
-                DetailsSort::Memory,
-                Some(px(90.)),
-                None,
-                true,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "Description",
-                DetailsSort::Description,
-                None,
-                Some(1.0),
-                false,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "Handles",
-                DetailsSort::Handles,
-                Some(px(62.)),
-                None,
-                true,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "Threads",
-                DetailsSort::Threads,
-                Some(px(60.)),
-                None,
-                true,
-                self,
-                pal,
-                cx,
-            ))
-            .child(hdr(
-                "Priority",
-                DetailsSort::Priority,
-                Some(px(86.)),
-                None,
-                false,
-                self,
-                pal,
-                cx,
-            ));
+            .child(div().w(px(TABLE_PAD_LEFT)).flex_shrink_0())
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ColumnDrag>, _, cx| {
+                if e.drag(cx).table != ColumnTable::Details {
+                    return;
+                }
+                let key = e.drag(cx).key.clone();
+                let local_x = (e.event.position.x - e.bounds.left()).as_f32() - TABLE_PAD_LEFT;
+                let gap = if e.bounds.contains(&e.event.position) {
+                    this.detail_cols.reorder_gap(local_x, &key)
+                } else {
+                    None
+                };
+                if this.detail_col_gap != gap {
+                    this.detail_col_gap = gap;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, drag: &ColumnDrag, _, cx| {
+                if drag.table != ColumnTable::Details {
+                    return;
+                }
+                if let Some(gap) = this.detail_col_gap.take() {
+                    if this.detail_cols.move_to_gap(&drag.key, gap) {
+                        this.persist_detail_columns();
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.detail_col_gap.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            );
 
-        v_flex()
-            .size_full()
-            .child(header)
-            .child(table_header)
-            .child(
+        for (col, width) in self.detail_cols.items() {
+            table_header = table_header.child(self.detail_header_cell(col, width, pal, cx));
+        }
+        table_header = table_header.child(div().w(px(TABLE_PAD_RIGHT)).flex_shrink_0());
+        if let Some(gap) = self.detail_col_gap.filter(|_| cx.has_active_drag()) {
+            let x = TABLE_PAD_LEFT + self.detail_cols.gap_offset(gap);
+            table_header = table_header.child(
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        v_virtual_list(
-                            cx.entity().clone(),
-                            "details-list",
-                            self.dv.item_sizes.clone(),
-                            |this, range, _window, cx| {
-                                let pal = Palette::global(cx).clone();
-                                range
-                                    .map(|ix| this.render_detail_row(ix, &pal, cx))
-                                    .collect::<Vec<_>>()
-                            },
-                        )
-                        .track_scroll(&self.dv.scroll),
-                    )
-                    .child(list_scrollbar(&self.dv.scroll, "details-scrollbar")),
-            )
+                    .absolute()
+                    .top(px(4.))
+                    .bottom(px(4.))
+                    .left(px(x - 1.5))
+                    .w(px(3.))
+                    .rounded_full()
+                    .bg(pal.accent),
+            );
+        }
+
+        let content_width = self.detail_cols.content_width();
+        v_flex().size_full().child(header).child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    div()
+                        .id("detail-table-scroll")
+                        .size_full()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&self.detail_hscroll)
+                        .child(
+                            v_flex()
+                                .h_full()
+                                .w_full()
+                                .min_w(px(content_width))
+                                .flex_shrink_0()
+                                .child(table_header)
+                                .child(
+                                    div().relative().flex_1().min_h_0().w_full().child(
+                                        v_virtual_list(
+                                            cx.entity().clone(),
+                                            "details-list",
+                                            self.dv.item_sizes.clone(),
+                                            |this, range, _window, cx| {
+                                                let pal = Palette::global(cx).clone();
+                                                range
+                                                    .map(|ix| this.render_detail_row(ix, &pal, cx))
+                                                    .collect::<Vec<_>>()
+                                            },
+                                        )
+                                        .track_scroll(&self.dv.scroll),
+                                    ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(32.))
+                        .bottom_0()
+                        .right(px(2.))
+                        .w(px(11.))
+                        .child(
+                            Scrollbar::vertical(&self.dv.scroll)
+                                .id("details-scrollbar")
+                                .viewport_from_layout(),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(Scrollbar::width())
+                        .child(
+                            Scrollbar::horizontal(&self.detail_hscroll).id("details-hscrollbar"),
+                        ),
+                ),
+        )
     }
 
     fn render_detail_row(
@@ -305,6 +431,7 @@ impl TaskManagerApp {
             return div().into_any_element();
         };
         let view = cx.entity().clone();
+        let detail_cols = self.detail_cols.items();
         let selected = self.dv.selected == Some(pid);
         let base = if selected {
             pal.row_selected
@@ -349,13 +476,13 @@ impl TaskManagerApp {
             is_app_group: false,
         };
 
-        let row = h_flex()
+        let mut row = h_flex()
             .id(("details-row", pid))
             .relative()
             .w_full()
             .h(px(28.))
-            .px_5()
-            .pr_7()
+            .pl(px(TABLE_PAD_LEFT))
+            .pr(px(TABLE_PAD_RIGHT))
             .items_center()
             .text_size(px(12.5))
             .bg(base)
@@ -385,13 +512,18 @@ impl TaskManagerApp {
                         this.open_properties_dialog(pid, window, cx);
                     }
                 }),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
+            );
+
+        for &(col, width) in &detail_cols {
+            let cell = match col {
+                DetailColumn::Name => h_flex()
+                    .w(width)
                     .min_w_0()
+                    .h_full()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_2()
+                    .overflow_hidden()
                     .child(generic_proc_icon(&p, p.group, pal))
                     .child(
                         div()
@@ -399,96 +531,130 @@ impl TaskManagerApp {
                             .truncate()
                             .text_color(pal.text)
                             .child(p.display_name.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(62.))
+                    )
+                    .into_any_element(),
+                DetailColumn::Pid => h_flex()
+                    .w(width)
+                    .h_full()
                     .flex_shrink_0()
+                    .items_center()
                     .pl_1()
-                    .text_color(pal.text_secondary)
-                    .child(pid.to_string()),
-            )
-            .child(
-                div()
-                    .w(px(82.))
+                    .child(div().text_color(pal.text_secondary).child(pid.to_string()))
+                    .into_any_element(),
+                DetailColumn::Status => h_flex()
+                    .w(width)
+                    .min_w_0()
+                    .h_full()
                     .flex_shrink_0()
+                    .items_center()
                     .pl_1()
-                    .truncate()
-                    .text_color(if p.suspended {
-                        pal.warning
-                    } else {
-                        pal.text_secondary
-                    })
-                    .child(p.status.clone()),
-            )
-            .child(
-                div()
-                    .w(px(92.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if p.suspended {
+                                pal.warning
+                            } else {
+                                pal.text_secondary
+                            })
+                            .child(p.status.clone()),
+                    )
+                    .into_any_element(),
+                DetailColumn::User => h_flex()
+                    .w(width)
+                    .min_w_0()
+                    .h_full()
                     .flex_shrink_0()
+                    .items_center()
                     .pl_1()
-                    .truncate()
-                    .text_color(pal.text_secondary)
-                    .child(p.user.clone()),
-            )
-            .child(
-                h_flex()
-                    .w(px(58.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(pal.text_secondary)
+                            .child(p.user.clone()),
+                    )
+                    .into_any_element(),
+                DetailColumn::Cpu => h_flex()
+                    .w(width)
                     .h_full()
                     .flex_shrink_0()
                     .items_center()
                     .justify_end()
                     .pr_2()
                     .bg(pal.heat_bg(base, t_cpu))
-                    .child(format_pct(p.cpu_pct)),
-            )
-            .child(
-                h_flex()
-                    .w(px(90.))
+                    .child(format_pct(p.cpu_pct))
+                    .into_any_element(),
+                DetailColumn::Memory => h_flex()
+                    .w(width)
                     .h_full()
                     .flex_shrink_0()
                     .items_center()
                     .justify_end()
                     .pr_2()
                     .bg(pal.heat_bg(base, t_mem))
-                    .child(format_memory(p.memory)),
-            )
-            .child(
-                div()
-                    .flex_1()
+                    .child(format_memory(p.memory))
+                    .into_any_element(),
+                DetailColumn::Description => h_flex()
+                    .w(width)
                     .min_w_0()
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
                     .pl_1()
-                    .truncate()
-                    .text_color(pal.text_secondary)
-                    .child(desc),
-            )
-            .child(
-                div()
-                    .w(px(62.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(pal.text_secondary)
+                            .child(desc.clone()),
+                    )
+                    .into_any_element(),
+                DetailColumn::Handles => h_flex()
+                    .w(width)
+                    .h_full()
                     .flex_shrink_0()
-                    .text_right()
+                    .items_center()
+                    .justify_end()
                     .pr_2()
-                    .text_color(pal.text_secondary)
-                    .child(p.handles.to_string()),
-            )
-            .child(
-                div()
-                    .w(px(60.))
+                    .child(
+                        div()
+                            .text_color(pal.text_secondary)
+                            .child(p.handles.to_string()),
+                    )
+                    .into_any_element(),
+                DetailColumn::Threads => h_flex()
+                    .w(width)
+                    .h_full()
                     .flex_shrink_0()
-                    .text_right()
+                    .items_center()
+                    .justify_end()
                     .pr_2()
-                    .text_color(pal.text_secondary)
-                    .child(p.threads.to_string()),
-            )
-            .child(
-                div()
-                    .w(px(86.))
+                    .child(
+                        div()
+                            .text_color(pal.text_secondary)
+                            .child(p.threads.to_string()),
+                    )
+                    .into_any_element(),
+                DetailColumn::Priority => h_flex()
+                    .w(width)
+                    .min_w_0()
+                    .h_full()
                     .flex_shrink_0()
+                    .items_center()
                     .pl_2()
-                    .truncate()
-                    .text_color(pal.text_secondary)
-                    .child(prio.to_string()),
-            );
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(pal.text_secondary)
+                            .child(prio.to_string()),
+                    )
+                    .into_any_element(),
+            };
+            row = row.child(cell);
+        }
 
         let view_cm = view.clone();
         let target_cm = target.clone();

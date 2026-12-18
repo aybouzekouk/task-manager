@@ -14,17 +14,28 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::*;
+use crate::columns::{
+    Column as _, ColumnDrag, ColumnTable, ProcColumn, ResizeDrag, ResizeOrigin, TABLE_PAD_LEFT,
+    TABLE_PAD_RIGHT,
+};
 use crate::sys::{ProcGroup, actions};
 use crate::theme::Palette;
 use crate::ui::*;
 use crate::util::*;
 
-pub const W_STATUS: Pixels = px(46.);
-pub const W_CPU: Pixels = px(62.);
-pub const W_MEM: Pixels = px(94.);
-pub const W_DISK: Pixels = px(88.);
-pub const W_NET: Pixels = px(88.);
-pub const W_GPU: Pixels = px(58.);
+pub const PROC_HEADER_H: Pixels = px(32.);
+
+fn proc_sort_key(col: ProcColumn) -> Option<SortKey> {
+    Some(match col {
+        ProcColumn::Name => SortKey::Name,
+        ProcColumn::Status => SortKey::Status,
+        ProcColumn::Cpu => SortKey::Cpu,
+        ProcColumn::Memory => SortKey::Memory,
+        ProcColumn::Disk => SortKey::Disk,
+        ProcColumn::Network => return None,
+        ProcColumn::Gpu => SortKey::Gpu,
+    })
+}
 
 pub fn last_n(data: &[f32], n: usize) -> Vec<f32> {
     let start = data.len().saturating_sub(n);
@@ -176,45 +187,67 @@ impl TaskManagerApp {
             .child(self.summary_card(PerfTab::Net, pal, cx))
             .child(self.summary_card(PerfTab::Gpu, pal, cx));
 
-        let table = v_flex()
+        let content_width = self.proc_cols.content_width();
+        let header_el = self.proc_table_header(pal, cx);
+        let table = div()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
             .mt_3()
-            .child(self.proc_table_header(pal, cx))
             .child(
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
+                    .id("proc-table-scroll")
+                    .size_full()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.proc_hscroll)
                     .child(
-                        v_virtual_list(
-                            cx.entity().clone(),
-                            "process-list",
-                            self.pv.item_sizes.clone(),
-                            |this, range, _window, cx| {
-                                let pal = Palette::global(cx).clone();
-                                range
-                                    .map(|ix| this.render_proc_row(ix, &pal, cx))
-                                    .collect::<Vec<_>>()
-                            },
-                        )
-                        .track_scroll(&self.pv.scroll),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(2.))
-                            .w(px(11.))
+                        v_flex()
+                            .h_full()
+                            .w_full()
+                            .min_w(px(content_width))
+                            .flex_shrink_0()
+                            .child(header_el)
                             .child(
-                                Scrollbar::vertical(&self.pv.scroll)
-                                    .id("process-scrollbar")
-                                    .viewport_from_layout(),
+                                div().relative().flex_1().min_h_0().w_full().child(
+                                    v_virtual_list(
+                                        cx.entity().clone(),
+                                        "process-list",
+                                        self.pv.item_sizes.clone(),
+                                        |this, range, _window, cx| {
+                                            let pal = Palette::global(cx).clone();
+                                            range
+                                                .map(|ix| this.render_proc_row(ix, &pal, cx))
+                                                .collect::<Vec<_>>()
+                                        },
+                                    )
+                                    .track_scroll(&self.pv.scroll),
+                                ),
                             ),
                     ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(PROC_HEADER_H)
+                    .bottom_0()
+                    .right(px(2.))
+                    .w(px(11.))
+                    .child(
+                        Scrollbar::vertical(&self.pv.scroll)
+                            .id("process-scrollbar")
+                            .viewport_from_layout(),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(Scrollbar::width())
+                    .child(Scrollbar::horizontal(&self.proc_hscroll).id("process-hscrollbar")),
             );
 
         v_flex().size_full().child(header).child(cards).child(table)
@@ -369,147 +402,277 @@ impl TaskManagerApp {
             )
     }
 
-    fn sort_header_cell(
+    fn proc_header_cell(
         &self,
-        label: &'static str,
-        key: SortKey,
-        width: Option<Pixels>,
-        align_right: bool,
+        col: ProcColumn,
+        width: Pixels,
         pal: &Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let active = self.pv.sort == key;
-        let arrow = if active {
+    ) -> AnyElement {
+        let key = col.key();
+        let label = col.label();
+        let sort_key = proc_sort_key(col);
+        let active = sort_key == Some(self.pv.sort);
+        let sort_icon = if active {
             Some(if self.pv.desc {
                 I::ChevronDown
             } else {
                 I::ChevronUp
             })
+        } else if col == ProcColumn::Name {
+            Some(I::ChevronsUpDown)
         } else {
             None
         };
-        let mut cell = h_flex()
-            .id(format!("sort-{label}"))
-            .h_full()
-            .items_center()
-            .gap_1()
-            .flex_shrink_0()
-            .cursor_pointer()
-            .when(align_right, |this| this.justify_end().pr_2())
-            .when_some(width, |this, w| this.w(w))
-            .when(width.is_none(), |this| this.flex_1().min_w_0().pl_1())
-            .hover(|s| s.text_color(pal.text))
-            .on_click(cx.listener(move |this, _, _, cx| this.set_proc_sort(key, cx)))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_medium()
-                    .text_color(if active { pal.text } else { pal.text_secondary })
-                    .child(label),
-            );
-        if let Some(icon_name) = arrow {
-            cell = cell.child(icon(icon_name, 12., pal.accent));
-        }
-        cell
-    }
+        let label_color = if active { pal.text } else { pal.text_secondary };
 
-    fn proc_table_header(&self, pal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .h(px(32.))
-            .px_5()
-            .pr_7()
+        let mut cell = h_flex()
+            .id(format!("proc-head-{key}"))
+            .size_full()
             .items_center()
-            .border_b_1()
-            .border_color(pal.divider)
-            .child(
-                div().w(px(20.)).flex_shrink_0().child(
-                    h_flex()
-                        .id("sort-name")
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.set_proc_sort(SortKey::Name, cx)),
-                        )
-                        .child(icon(
-                            if self.pv.sort == SortKey::Name {
-                                if self.pv.desc {
-                                    I::ChevronDown
-                                } else {
-                                    I::ChevronUp
-                                }
-                            } else {
-                                I::ChevronsUpDown
-                            },
-                            12.,
-                            if self.pv.sort == SortKey::Name {
+            .when_some(sort_key, |this, k| {
+                this.cursor_pointer()
+                    .hover(|s| s.text_color(pal.text))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_proc_sort(k, cx)))
+            })
+            .on_drag(
+                ColumnDrag {
+                    table: ColumnTable::Processes,
+                    key: key.to_string(),
+                    label: label.to_string(),
+                    width,
+                },
+                |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                },
+            );
+
+        match col {
+            ProcColumn::Name => {
+                cell = cell
+                    .gap_1()
+                    .child(div().w(px(20.)).flex().justify_center().child(icon(
+                        sort_icon.unwrap_or(I::ChevronsUpDown),
+                        12.,
+                        {
+                            if active {
                                 pal.accent
                             } else {
                                 pal.text_tertiary
-                            },
-                        )),
-                ),
-            )
-            .child(
-                h_flex()
-                    .id("sort-name-label")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .items_center()
-                    .pl_1()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.set_proc_sort(SortKey::Name, cx)))
+                            }
+                        },
+                    )))
                     .child(
                         div()
+                            .pl(px(4.))
                             .text_size(px(12.))
                             .font_medium()
-                            .text_color(if self.pv.sort == SortKey::Name {
-                                pal.text
-                            } else {
-                                pal.text_secondary
-                            })
-                            .child("Name"),
-                    ),
+                            .text_color(label_color)
+                            .child(label),
+                    );
+            }
+            ProcColumn::Status => {
+                cell = cell.justify_center().gap_1().child(
+                    div()
+                        .text_size(px(12.))
+                        .font_medium()
+                        .text_color(label_color)
+                        .child(label),
+                );
+                if active && let Some(icon_name) = sort_icon {
+                    cell = cell.child(icon(icon_name, 12., pal.accent));
+                }
+            }
+            ProcColumn::Network => {
+                cell = cell.justify_end().pr_2().child(
+                    div()
+                        .text_size(px(12.))
+                        .font_medium()
+                        .text_color(pal.text_tertiary)
+                        .child(label),
+                );
+            }
+            _ => {
+                cell = cell.justify_end().pr_2().gap_1().child(
+                    div()
+                        .text_size(px(12.))
+                        .font_medium()
+                        .text_color(label_color)
+                        .child(label),
+                );
+                if active && let Some(icon_name) = sort_icon {
+                    cell = cell.child(icon(icon_name, 12., pal.accent));
+                }
+            }
+        }
+
+        let view_cm = cx.entity().clone();
+        let view_all = cx.entity().clone();
+        let key_cm = key.to_string();
+        let cell = cell.context_menu(move |menu, window, _cx| {
+            let view_cm = view_cm.clone();
+            let view_all = view_all.clone();
+            let key_cm = key_cm.clone();
+            menu.item(
+                PopupMenuItem::new("Reset column width").on_click(window.listener_for(
+                    &view_cm,
+                    move |this: &mut TaskManagerApp, _, _, cx| {
+                        this.reset_proc_column_width(&key_cm, cx)
+                    },
+                )),
+            )
+            .item(PopupMenuItem::new("Reset all columns").on_click(
+                window.listener_for(&view_all, |this: &mut TaskManagerApp, _, _, cx| {
+                    this.reset_proc_columns(cx)
+                }),
+            ))
+        });
+
+        let group_id = format!("proc-resize-group-{key}");
+        let key_origin = key.to_string();
+        let handle = h_flex()
+            .id(format!("proc-resize-{key}"))
+            .group(group_id.clone())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-3.5))
+            .w(px(7.))
+            .justify_center()
+            .items_center()
+            .occlude()
+            .cursor_col_resize()
+            .on_drag(ResizeDrag(ColumnTable::Processes), |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| *drag)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    if e.click_count == 2 {
+                        if this.proc_cols.reset_width(col) {
+                            this.persist_proc_columns();
+                        }
+                        this.proc_resize = None;
+                        cx.notify();
+                        return;
+                    }
+                    this.proc_resize = Some(ResizeOrigin {
+                        key: key_origin.clone(),
+                        origin_x: e.position.x,
+                        start_width: this.proc_cols.width_f32(col),
+                    });
+                }),
+            )
+            .on_drag_move(
+                cx.listener(move |this, e: &DragMoveEvent<ResizeDrag>, _, cx| {
+                    if e.drag(cx).0 != ColumnTable::Processes {
+                        return;
+                    }
+                    let Some(origin) = this.proc_resize.clone() else {
+                        return;
+                    };
+                    let width =
+                        origin.start_width + (e.event.position.x - origin.origin_x).as_f32();
+                    if this.proc_cols.set_width_by_key(&origin.key, width) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_proc_resize(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_proc_resize(cx)),
             )
             .child(
                 div()
-                    .w(W_STATUS)
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .child(self.sort_header_cell(
-                        "Status",
-                        SortKey::Status,
-                        Some(px(42.)),
-                        false,
-                        pal,
-                        cx,
-                    )),
-            )
-            .child(self.sort_header_cell("CPU", SortKey::Cpu, Some(W_CPU), true, pal, cx))
-            .child(self.sort_header_cell("Memory", SortKey::Memory, Some(W_MEM), true, pal, cx))
-            .child(self.sort_header_cell("Disk", SortKey::Disk, Some(W_DISK), true, pal, cx))
-            .child(
+                    .w(px(1.))
+                    .h(px(16.))
+                    .rounded_full()
+                    .bg(pal.border)
+                    .group_hover(group_id, |s| s.bg(pal.accent)),
+            );
+
+        div()
+            .relative()
+            .w(width)
+            .h_full()
+            .flex_shrink_0()
+            .child(cell)
+            .child(handle)
+            .into_any_element()
+    }
+
+    fn proc_table_header(&self, pal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut row = h_flex()
+            .id("proc-table-header")
+            .relative()
+            .w_full()
+            .h(PROC_HEADER_H)
+            .flex_shrink_0()
+            .items_center()
+            .border_b_1()
+            .border_color(pal.divider)
+            .child(div().w(px(TABLE_PAD_LEFT)).flex_shrink_0())
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ColumnDrag>, _, cx| {
+                if e.drag(cx).table != ColumnTable::Processes {
+                    return;
+                }
+                let key = e.drag(cx).key.clone();
+                let local_x = (e.event.position.x - e.bounds.left()).as_f32() - TABLE_PAD_LEFT;
+                let gap = if e.bounds.contains(&e.event.position) {
+                    this.proc_cols.reorder_gap(local_x, &key)
+                } else {
+                    None
+                };
+                if this.proc_col_gap != gap {
+                    this.proc_col_gap = gap;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, drag: &ColumnDrag, _, cx| {
+                if drag.table != ColumnTable::Processes {
+                    return;
+                }
+                if let Some(gap) = this.proc_col_gap.take() {
+                    if this.proc_cols.move_to_gap(&drag.key, gap) {
+                        this.persist_proc_columns();
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.proc_col_gap.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            );
+
+        for (col, width) in self.proc_cols.items() {
+            row = row.child(self.proc_header_cell(col, width, pal, cx));
+        }
+        row = row.child(div().w(px(TABLE_PAD_RIGHT)).flex_shrink_0());
+
+        if let Some(gap) = self.proc_col_gap.filter(|_| cx.has_active_drag()) {
+            let x = TABLE_PAD_LEFT + self.proc_cols.gap_offset(gap);
+            row = row.child(
                 div()
-                    .w(W_NET)
-                    .flex_shrink_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .pr_2()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_medium()
-                            .text_color(pal.text_tertiary)
-                            .child("Network"),
-                    ),
-            )
-            .child(self.sort_header_cell("GPU", SortKey::Gpu, Some(W_GPU), true, pal, cx))
+                    .absolute()
+                    .top(px(4.))
+                    .bottom(px(4.))
+                    .left(px(x - 1.5))
+                    .w(px(3.))
+                    .rounded_full()
+                    .bg(pal.accent),
+            );
+        }
+        row
     }
 
     fn render_proc_row(&mut self, ix: usize, pal: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -518,6 +681,7 @@ impl TaskManagerApp {
         };
         let snap = self.snapshot.clone();
         let view = cx.entity().clone();
+        let proc_cols = self.proc_cols.items();
 
         // Column maxima for relative heat shading.
         let max_cpu = snap
@@ -660,8 +824,8 @@ impl TaskManagerApp {
                     .relative()
                     .w_full()
                     .h(ROW_APP)
-                    .px_5()
-                    .pr_7()
+                    .pl(px(TABLE_PAD_LEFT))
+                    .pr(px(TABLE_PAD_RIGHT))
                     .items_center()
                     .bg(base)
                     .when(!selected, |this| this.hover(|s| s.bg(pal.row_hover)))
@@ -697,112 +861,119 @@ impl TaskManagerApp {
                             .bg(pal.row_selected_bar),
                     );
                 }
-                // Name cell
-                row_el = row_el.child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id(format!("proc-expand-{key}"))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(20.))
-                                .rounded(px(4.))
-                                .flex_shrink_0()
-                                .hover(|s| s.bg(pal.border))
-                                .on_click(cx.listener({
-                                    let key = key.clone();
-                                    move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.toggle_expand_app(&key, cx);
-                                    }
-                                }))
-                                .child(icon(
-                                    if expanded {
-                                        I::ChevronDown
-                                    } else {
-                                        I::ChevronRight
-                                    },
-                                    15.,
-                                    pal.text_secondary,
-                                )),
-                        )
-                        .child(app_icon(&icon_hint, &name, 20., pal))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .font_medium()
-                                .text_color(pal.text)
-                                .child(name.clone()),
-                        )
-                        .when(count > 1, |this| {
-                            this.child(
+                for &(col, width) in &proc_cols {
+                    let cell = match col {
+                        ProcColumn::Name => h_flex()
+                            .w(width)
+                            .min_w_0()
+                            .h_full()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(
                                 div()
+                                    .id(format!("proc-expand-{key}"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(20.))
+                                    .rounded(px(4.))
                                     .flex_shrink_0()
-                                    .text_size(px(12.))
-                                    .text_color(pal.text_tertiary)
-                                    .child(format!("({count})")),
+                                    .hover(|s| s.bg(pal.border))
+                                    .on_click(cx.listener({
+                                        let key = key.clone();
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_expand_app(&key, cx);
+                                        }
+                                    }))
+                                    .child(icon(
+                                        if expanded {
+                                            I::ChevronDown
+                                        } else {
+                                            I::ChevronRight
+                                        },
+                                        15.,
+                                        pal.text_secondary,
+                                    )),
                             )
-                        }),
-                );
-                // Status
-                row_el = row_el.child(
-                    div()
-                        .w(W_STATUS)
-                        .flex_shrink_0()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(suspended, |this| {
-                            this.child(icon(I::CirclePause, 15., pal.warning))
-                        })
-                        .when(!suspended && eff, |this| {
-                            this.child(icon(I::Leaf, 15., pal.success))
-                        }),
-                );
-                // Numeric cells
-                row_el = row_el
-                    .child(num_cell(
-                        pal.heat_bg(base, t_cpu),
-                        format_pct(g.cpu_pct),
-                        W_CPU,
-                        pal.text,
-                    ))
-                    .child(num_cell(
-                        pal.heat_bg(base, t_mem),
-                        format_memory(g.memory),
-                        W_MEM,
-                        pal.text,
-                    ))
-                    .child(num_cell(
-                        pal.heat_bg(base, t_disk),
-                        if g.disk_rate > 0.0 {
-                            format_rate(g.disk_rate)
-                        } else {
-                            "0 MB/s".into()
-                        },
-                        W_DISK,
-                        if g.disk_rate > 0.0 {
-                            pal.text
-                        } else {
-                            pal.text_tertiary
-                        },
-                    ))
-                    .child(num_cell(base, "—".into(), W_NET, pal.text_tertiary))
-                    .child(num_cell(
-                        pal.heat_bg(base, t_gpu),
-                        format_pct(g.gpu_pct),
-                        W_GPU,
-                        pal.text,
-                    ));
+                            .child(app_icon(&icon_hint, &name, 20., pal))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_medium()
+                                    .text_color(pal.text)
+                                    .child(name.clone()),
+                            )
+                            .when(count > 1, |this| {
+                                this.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(12.))
+                                        .text_color(pal.text_tertiary)
+                                        .child(format!("({count})")),
+                                )
+                            })
+                            .into_any_element(),
+                        ProcColumn::Status => div()
+                            .w(width)
+                            .h_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(suspended, |this| {
+                                this.child(icon(I::CirclePause, 15., pal.warning))
+                            })
+                            .when(!suspended && eff, |this| {
+                                this.child(icon(I::Leaf, 15., pal.success))
+                            })
+                            .into_any_element(),
+                        ProcColumn::Cpu => num_cell(
+                            pal.heat_bg(base, t_cpu),
+                            format_pct(g.cpu_pct),
+                            width,
+                            pal.text,
+                        )
+                        .into_any_element(),
+                        ProcColumn::Memory => num_cell(
+                            pal.heat_bg(base, t_mem),
+                            format_memory(g.memory),
+                            width,
+                            pal.text,
+                        )
+                        .into_any_element(),
+                        ProcColumn::Disk => num_cell(
+                            pal.heat_bg(base, t_disk),
+                            if g.disk_rate > 0.0 {
+                                format_rate(g.disk_rate)
+                            } else {
+                                "0 MB/s".into()
+                            },
+                            width,
+                            if g.disk_rate > 0.0 {
+                                pal.text
+                            } else {
+                                pal.text_tertiary
+                            },
+                        )
+                        .into_any_element(),
+                        ProcColumn::Network => {
+                            num_cell(base, "—".into(), width, pal.text_tertiary).into_any_element()
+                        }
+                        ProcColumn::Gpu => num_cell(
+                            pal.heat_bg(base, t_gpu),
+                            format_pct(g.gpu_pct),
+                            width,
+                            pal.text,
+                        )
+                        .into_any_element(),
+                    };
+                    row_el = row_el.child(cell);
+                }
 
                 let target = ProcTarget {
                     pids: target_pids,
@@ -844,8 +1015,8 @@ impl TaskManagerApp {
                     .relative()
                     .w_full()
                     .h(ROW_PROC)
-                    .px_5()
-                    .pr_7()
+                    .pl(px(TABLE_PAD_LEFT))
+                    .pr(px(TABLE_PAD_RIGHT))
                     .items_center()
                     .bg(base)
                     .when(!selected, |this| this.hover(|s| s.bg(pal.row_hover)))
@@ -875,92 +1046,102 @@ impl TaskManagerApp {
                             .bg(pal.row_selected_bar),
                     );
                 }
-                row_el = row_el.child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .items_center()
-                        .gap_2()
-                        .when(in_app, |this| {
-                            this.pl(px(24.)).child(
-                                div().w(px(20.)).flex().justify_center().child(icon(
-                                    I::CornerDownRight,
-                                    13.,
-                                    pal.text_tertiary,
-                                )),
-                            )
-                        })
-                        .when(!in_app, |this| {
-                            this.child(generic_proc_icon(&p, p.group, pal))
-                        })
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(pal.text)
-                                .child(p.display_name.clone()),
-                        )
-                        .when(p.threads > 1, |this| {
-                            this.child(
+                for &(col, width) in &proc_cols {
+                    let cell = match col {
+                        ProcColumn::Name => h_flex()
+                            .w(width)
+                            .min_w_0()
+                            .h_full()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .when(in_app, |this| {
+                                this.pl(px(24.)).child(
+                                    div().w(px(20.)).flex().justify_center().child(icon(
+                                        I::CornerDownRight,
+                                        13.,
+                                        pal.text_tertiary,
+                                    )),
+                                )
+                            })
+                            .when(!in_app, |this| {
+                                this.child(generic_proc_icon(&p, p.group, pal))
+                            })
+                            .child(
                                 div()
-                                    .flex_shrink_0()
-                                    .text_size(px(11.5))
-                                    .text_color(pal.text_tertiary)
-                                    .child(format!("{} threads", p.threads)),
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(pal.text)
+                                    .child(p.display_name.clone()),
                             )
-                        }),
-                );
-                row_el = row_el.child(
-                    div()
-                        .w(W_STATUS)
-                        .flex_shrink_0()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(p.suspended, |this| {
-                            this.child(icon(I::CirclePause, 15., pal.warning))
-                        })
-                        .when(!p.suspended && p.efficiency, |this| {
-                            this.child(icon(I::Leaf, 15., pal.success))
-                        }),
-                );
-                row_el = row_el
-                    .child(num_cell(
-                        pal.heat_bg(base, t_cpu),
-                        format_pct(p.cpu_pct),
-                        W_CPU,
-                        pal.text,
-                    ))
-                    .child(num_cell(
-                        pal.heat_bg(base, t_mem),
-                        format_memory(p.memory),
-                        W_MEM,
-                        pal.text,
-                    ))
-                    .child(num_cell(
-                        pal.heat_bg(base, t_disk),
-                        if disk_rate > 0.0 {
-                            format_rate(disk_rate)
-                        } else {
-                            "0 MB/s".into()
-                        },
-                        W_DISK,
-                        if disk_rate > 0.0 {
-                            pal.text
-                        } else {
-                            pal.text_tertiary
-                        },
-                    ))
-                    .child(num_cell(base, "—".into(), W_NET, pal.text_tertiary))
-                    .child(num_cell(
-                        pal.heat_bg(base, t_gpu),
-                        format_pct(p.gpu_pct),
-                        W_GPU,
-                        pal.text,
-                    ));
+                            .when(p.threads > 1, |this| {
+                                this.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.5))
+                                        .text_color(pal.text_tertiary)
+                                        .child(format!("{} threads", p.threads)),
+                                )
+                            })
+                            .into_any_element(),
+                        ProcColumn::Status => div()
+                            .w(width)
+                            .h_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(p.suspended, |this| {
+                                this.child(icon(I::CirclePause, 15., pal.warning))
+                            })
+                            .when(!p.suspended && p.efficiency, |this| {
+                                this.child(icon(I::Leaf, 15., pal.success))
+                            })
+                            .into_any_element(),
+                        ProcColumn::Cpu => num_cell(
+                            pal.heat_bg(base, t_cpu),
+                            format_pct(p.cpu_pct),
+                            width,
+                            pal.text,
+                        )
+                        .into_any_element(),
+                        ProcColumn::Memory => num_cell(
+                            pal.heat_bg(base, t_mem),
+                            format_memory(p.memory),
+                            width,
+                            pal.text,
+                        )
+                        .into_any_element(),
+                        ProcColumn::Disk => num_cell(
+                            pal.heat_bg(base, t_disk),
+                            if disk_rate > 0.0 {
+                                format_rate(disk_rate)
+                            } else {
+                                "0 MB/s".into()
+                            },
+                            width,
+                            if disk_rate > 0.0 {
+                                pal.text
+                            } else {
+                                pal.text_tertiary
+                            },
+                        )
+                        .into_any_element(),
+                        ProcColumn::Network => {
+                            num_cell(base, "—".into(), width, pal.text_tertiary).into_any_element()
+                        }
+                        ProcColumn::Gpu => num_cell(
+                            pal.heat_bg(base, t_gpu),
+                            format_pct(p.gpu_pct),
+                            width,
+                            pal.text,
+                        )
+                        .into_any_element(),
+                    };
+                    row_el = row_el.child(cell);
+                }
 
                 let target = ProcTarget {
                     pids: vec![(pid, p.display_name.clone())],
