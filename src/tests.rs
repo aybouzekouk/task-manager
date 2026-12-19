@@ -269,8 +269,17 @@ fn parses_nvidia_smi_process_output() {
     let pmon = "# gpu pid type sm mem enc dec jpg ofa command\n    0    3067     G     29     12      -      -      -      -    gnome-shell\n    0    7124   C+G      -      -      -      -      -      -    blender\n";
     parse_nvidia_pmon(pmon, &mut procs);
     assert_eq!(procs[&3067].gpu_pct, 29.0);
+    assert_eq!(procs[&3067].engine, "3D");
     assert_eq!(procs[&7124].gpu_pct, 0.0);
+    assert_eq!(procs[&7124].engine, "");
     assert_eq!(procs[&7124].mem, 83 * 1024 * 1024);
+
+    let extra = "0 4000 G 1 5 2 60 - - ffmpeg\n0 5000 C 7 - - - - - trainer\n";
+    let mut pros = std::collections::HashMap::new();
+    parse_nvidia_pmon(extra, &mut pros);
+    assert_eq!(pros[&4000].engine, "Video Decode");
+    assert_eq!(pros[&4000].gpu_pct, 1.0);
+    assert_eq!(pros[&5000].engine, "Compute");
 }
 
 #[test]
@@ -289,14 +298,27 @@ fn column_layout_normalizes_order_and_clamps_widths() {
     widths.insert("cpu".to_string(), 1.0e9); // above MAX_COL_WIDTH
     widths.insert("memory".to_string(), f32::NAN); // garbage -> default
     widths.insert("unknown".to_string(), 123.0);
-    let layout = ColumnLayout::<ProcColumn>::from_settings(&order, &widths);
+    let hidden = vec!["gpu_engine".to_string(), "bogus".to_string()];
+    let layout = ColumnLayout::<ProcColumn>::from_settings(&order, &widths, &hidden);
 
     // Unknown/duplicate keys are dropped; missing columns are appended in
     // their default order.
     assert_eq!(
         layout.order_keys(),
-        vec!["gpu", "cpu", "name", "status", "memory", "disk", "network"]
+        vec![
+            "gpu",
+            "cpu",
+            "name",
+            "status",
+            "memory",
+            "disk",
+            "network",
+            "gpu_engine"
+        ]
     );
+    // GPU engine is opt-in, so it starts hidden.
+    assert_eq!(layout.items().len(), 7);
+    assert!(!layout.is_visible(ProcColumn::GpuEngine));
     assert_eq!(layout.width_f32(ProcColumn::Name), 140.0);
     assert_eq!(layout.width_f32(ProcColumn::Cpu), 1400.0);
     assert_eq!(layout.width_f32(ProcColumn::Memory), 106.0);
@@ -334,10 +356,15 @@ fn column_layout_reorders_headers_and_resets() {
     // Unknown column or unknown key cannot be moved.
     assert_eq!(layout.reorder_gap(memory_x, "bogus"), None);
     assert!(!layout.move_to_gap("bogus", 0));
-    // Dropping to the trailing gap moves a column to the end.
-    let end_gap = layout.order().len();
+    // Dropping to the trailing gap moves a column to the end of the visible
+    // columns.
+    let end_gap = layout.items().len();
     assert!(layout.move_to_gap("name", end_gap));
-    assert_eq!(layout.order().last(), Some(&ProcColumn::Name));
+    assert_eq!(
+        layout.items().last().map(|(c, _)| *c),
+        Some(ProcColumn::Name)
+    );
+    assert!(!layout.is_visible(ProcColumn::GpuEngine));
 
     // Width edits clamp and report whether the value changed.
     assert!(layout.set_width_by_key("name", 10.0));
@@ -387,6 +414,54 @@ fn detail_column_layout_defaults_and_reorder() {
 }
 
 #[test]
+fn column_visibility_hides_shows_and_keeps_one_visible() {
+    use crate::columns::{Column as _, ColumnLayout, ProcColumn};
+
+    let mut layout = ColumnLayout::<ProcColumn>::default_layout();
+    assert!(!layout.is_visible(ProcColumn::GpuEngine));
+    assert_eq!(layout.hidden_keys(), vec!["gpu_engine"]);
+    assert_eq!(layout.total_width(), 1008.0);
+
+    // Showing the optional GPU engine column adds its width.
+    assert!(layout.set_visible_by_key("gpu_engine", true));
+    assert!(layout.is_visible(ProcColumn::GpuEngine));
+    assert_eq!(layout.total_width(), 1008.0 + 108.0);
+    assert_eq!(layout.items().len(), 8);
+    assert!(!layout.set_visible_by_key("bogus", false));
+
+    // Hiding CPU removes its width and skips it when reordering.
+    assert!(layout.set_visible_by_key("cpu", false));
+    assert!(!layout.is_visible(ProcColumn::Cpu));
+    assert_eq!(layout.hidden_keys(), vec!["cpu"]);
+    assert_eq!(layout.total_width(), 1008.0 + 108.0 - 78.0);
+    let status_x = layout.gap_offset(2);
+    assert_eq!(status_x, 500.0 + 68.0);
+
+    // Move Memory to the first gap: CPU stays hidden in its old spot.
+    assert!(layout.move_to_gap("memory", 0));
+    let visible: Vec<_> = layout.items().into_iter().map(|(c, _)| c).collect();
+    assert_eq!(visible[0], ProcColumn::Memory);
+    assert!(!layout.is_visible(ProcColumn::Cpu));
+    // Showing CPU again puts it back in its stored position, after Status.
+    assert!(layout.set_visible_by_key("cpu", true));
+    let keys = layout.order_keys();
+    assert_eq!(&keys[..4], &["memory", "name", "status", "cpu"]);
+
+    // The last visible column cannot be hidden.
+    let mut only = ColumnLayout::<ProcColumn>::default_layout();
+    for col in ProcColumn::ALL {
+        only.set_visible(*col, false);
+    }
+    let remaining: Vec<_> = only.items().into_iter().map(|(c, _)| c).collect();
+    assert_eq!(remaining.len(), 1);
+    assert!(!only.set_visible(remaining[0], false));
+
+    layout.reset();
+    assert_eq!(layout.hidden_keys(), vec!["gpu_engine"]);
+    assert_eq!(layout.total_width(), 1008.0);
+}
+
+#[test]
 fn settings_roundtrip_and_legacy_defaults_for_columns() {
     use crate::columns::{ColumnLayout, ProcColumn};
     use crate::settings::Settings;
@@ -394,15 +469,20 @@ fn settings_roundtrip_and_legacy_defaults_for_columns() {
     let mut layout = ColumnLayout::<ProcColumn>::default_layout();
     assert!(layout.move_to_gap("memory", 2));
     assert!(layout.set_width_by_key("cpu", 123.46));
+    assert!(layout.set_visible_by_key("gpu_engine", true));
+    assert!(layout.set_visible_by_key("disk", false));
 
     let mut settings = Settings::default();
     settings.proc_column_order = layout.order_keys();
     settings.proc_column_widths = layout.width_map();
+    settings.proc_hidden_columns = layout.hidden_keys();
     let json = serde_json::to_string(&settings).unwrap();
     let back: Settings = serde_json::from_str(&json).unwrap();
     assert_eq!(back.proc_column_order, layout.order_keys());
     assert_eq!(back.proc_column_widths["cpu"], 123.5);
     assert_eq!(back.proc_column_widths["name"], 500.0);
+    assert_eq!(back.proc_hidden_columns, vec!["disk"]);
+    assert_eq!(back.detail_hidden_columns, Vec::<String>::new());
     assert_eq!(
         back.detail_column_order,
         crate::columns::default_detail_order()
@@ -433,6 +513,11 @@ fn settings_roundtrip_and_legacy_defaults_for_columns() {
         crate::columns::default_proc_widths()
     );
     assert_eq!(
+        parsed.proc_hidden_columns,
+        crate::columns::default_proc_hidden()
+    );
+    assert_eq!(parsed.proc_hidden_columns, vec!["gpu_engine"]);
+    assert_eq!(
         parsed.detail_column_order,
         crate::columns::default_detail_order()
     );
@@ -449,6 +534,7 @@ fn settings_roundtrip_and_legacy_defaults_for_columns() {
     let layout = ColumnLayout::<ProcColumn>::from_settings(
         &parsed.proc_column_order,
         &parsed.proc_column_widths,
+        &parsed.proc_hidden_columns,
     );
     assert_eq!(layout.width_f32(ProcColumn::Cpu), 90.0);
     assert_eq!(layout.width_f32(ProcColumn::Name), 500.0);

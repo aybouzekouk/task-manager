@@ -24,10 +24,14 @@ pub struct Settings {
     pub proc_column_order: Vec<String>,
     /// Processes table column widths in pixels, keyed by column key.
     pub proc_column_widths: HashMap<String, f32>,
+    /// Processes table columns hidden from view (column keys).
+    pub proc_hidden_columns: Vec<String>,
     /// Details table column order (column keys, left to right).
     pub detail_column_order: Vec<String>,
     /// Details table column widths in pixels, keyed by column key.
     pub detail_column_widths: HashMap<String, f32>,
+    /// Details table columns hidden from view (column keys).
+    pub detail_hidden_columns: Vec<String>,
 }
 
 impl Default for Settings {
@@ -43,8 +47,10 @@ impl Default for Settings {
             window_height: 860.0,
             proc_column_order: crate::columns::default_proc_order(),
             proc_column_widths: crate::columns::default_proc_widths(),
+            proc_hidden_columns: crate::columns::default_proc_hidden(),
             detail_column_order: crate::columns::default_detail_order(),
             detail_column_widths: crate::columns::default_detail_widths(),
+            detail_hidden_columns: crate::columns::default_detail_hidden(),
         }
     }
 }

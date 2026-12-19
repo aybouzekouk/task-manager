@@ -171,6 +171,7 @@ pub enum SortKey {
     Memory,
     Disk,
     Gpu,
+    GpuEngine,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -466,10 +467,12 @@ impl TaskManagerApp {
         let proc_cols = ColumnLayout::<ProcColumn>::from_settings(
             &settings.proc_column_order,
             &settings.proc_column_widths,
+            &settings.proc_hidden_columns,
         );
         let detail_cols = ColumnLayout::<DetailColumn>::from_settings(
             &settings.detail_column_order,
             &settings.detail_column_widths,
+            &settings.detail_hidden_columns,
         );
 
         let mut app = Self {
@@ -660,6 +663,19 @@ impl TaskManagerApp {
                     let cb = snap.groups.get(*b).map(|g| g.gpu_pct).unwrap_or(0.0);
                     cmp_f32(ca, cb)
                 }
+                SortKey::GpuEngine => {
+                    let ea = snap
+                        .groups
+                        .get(*a)
+                        .map(|g| g.gpu_engine.to_lowercase())
+                        .unwrap_or_default();
+                    let eb = snap
+                        .groups
+                        .get(*b)
+                        .map(|g| g.gpu_engine.to_lowercase())
+                        .unwrap_or_default();
+                    ea.cmp(&eb)
+                }
             };
             let ord = if desc { ord.reverse() } else { ord };
             ord.then_with(|| name_key(a).cmp(&name_key(b)))
@@ -722,6 +738,11 @@ impl TaskManagerApp {
                         pa.map(|p| p.gpu_pct).unwrap_or(0.0),
                         pb.map(|p| p.gpu_pct).unwrap_or(0.0),
                     ),
+                    SortKey::GpuEngine => {
+                        let ea = pa.map(|p| p.gpu_engine.to_lowercase()).unwrap_or_default();
+                        let eb = pb.map(|p| p.gpu_engine.to_lowercase()).unwrap_or_default();
+                        ea.cmp(&eb)
+                    }
                 };
                 let ord = if desc { ord.reverse() } else { ord };
                 ord.then_with(|| a.cmp(b))
@@ -799,6 +820,11 @@ impl TaskManagerApp {
                         pa.map(|p| p.gpu_pct).unwrap_or(0.0),
                         pb.map(|p| p.gpu_pct).unwrap_or(0.0),
                     ),
+                    SortKey::GpuEngine => {
+                        let ea = pa.map(|p| p.gpu_engine.to_lowercase()).unwrap_or_default();
+                        let eb = pb.map(|p| p.gpu_engine.to_lowercase()).unwrap_or_default();
+                        ea.cmp(&eb)
+                    }
                 };
                 let ord = if desc { ord.reverse() } else { ord };
                 ord.then_with(|| {
@@ -1086,13 +1112,29 @@ impl TaskManagerApp {
     pub fn persist_proc_columns(&mut self) {
         self.settings.proc_column_order = self.proc_cols.order_keys();
         self.settings.proc_column_widths = self.proc_cols.width_map();
+        self.settings.proc_hidden_columns = self.proc_cols.hidden_keys();
         self.settings.save();
     }
 
     pub fn persist_detail_columns(&mut self) {
         self.settings.detail_column_order = self.detail_cols.order_keys();
         self.settings.detail_column_widths = self.detail_cols.width_map();
+        self.settings.detail_hidden_columns = self.detail_cols.hidden_keys();
         self.settings.save();
+    }
+
+    pub fn set_proc_column_visible(&mut self, key: &str, visible: bool, cx: &mut Context<Self>) {
+        if self.proc_cols.set_visible_by_key(key, visible) {
+            self.persist_proc_columns();
+            cx.notify();
+        }
+    }
+
+    pub fn set_detail_column_visible(&mut self, key: &str, visible: bool, cx: &mut Context<Self>) {
+        if self.detail_cols.set_visible_by_key(key, visible) {
+            self.persist_detail_columns();
+            cx.notify();
+        }
     }
 
     pub fn finish_proc_resize(&mut self, cx: &mut Context<Self>) {
@@ -1386,7 +1428,7 @@ impl TaskManagerApp {
             self.pv.desc = !self.pv.desc;
         } else {
             self.pv.sort = key;
-            self.pv.desc = !matches!(key, SortKey::Name);
+            self.pv.desc = !matches!(key, SortKey::Name | SortKey::GpuEngine);
         }
         self.rebuild_proc_rows();
         cx.notify();

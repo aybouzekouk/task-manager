@@ -76,9 +76,14 @@ More: [App history](docs/screenshots/app-history.png) · [Users](docs/screenshot
   executable, user, systemd unit and PID.
 - **Customizable columns** (also on Details): drag the divider between headers to
   resize a column, drag a header to reorder columns, double-click a divider to
-  reset that column's width, or right-click a header to reset one column or all
-  columns. Order and widths persist across restarts. Tables scroll horizontally
-  when the columns no longer fit.
+  reset that column's width, or right-click a header to toggle any column in a
+  checklist (hide CPU, show the optional GPU engine column, …), reset one column
+  or reset the whole table. Order, widths and visibility persist across restarts.
+  Tables scroll horizontally when the columns no longer fit.
+- **GPU engine column** (optional, enable it from the column checklist): shows the
+  busiest GPU engine for each process and app — e.g. `3D`, `Copy`,
+  `Video Decode`, `Video Encode`, `Compute`, `Optical Flow` — sourced from DRM
+  `fdinfo` engine counters on Intel/AMD and from `nvidia-smi pmon` on NVIDIA.
 - Right-click menu: **End task**, **Efficiency mode**, **Suspend / Resume**,
   **Go to details**, **Properties**, **Open file location**, **Search online**,
   **Copy command line**, **Copy PID**.
@@ -196,8 +201,9 @@ launcher, icon and license. Download it from the
 - **Right-click** any process, app, startup entry or service for its context menu.
 - **Columns** (Processes and Details): drag a header divider to resize, drag a
   header to reorder, double-click a divider to reset its width, or right-click a
-  header to reset one or all columns. The layout is saved to
-  `~/.config/task-manager/settings.json`.
+  header for the column checklist (show/hide columns, including the optional
+  **GPU engine** column) and reset actions. Order, widths and visibility are
+  saved to `~/.config/task-manager/settings.json`.
 - The **⋮** button in the title bar opens refresh, settings, shortcuts and about.
 
 ## How it works

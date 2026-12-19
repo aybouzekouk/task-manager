@@ -125,6 +125,8 @@ pub(crate) struct NvidiaGpu {
 pub(crate) struct NvidiaProc {
     pub(crate) gpu_pct: f32,
     pub(crate) mem: u64,
+    /// Busiest engine reported by `pmon` (e.g. "3D", "Video Decode").
+    pub(crate) engine: &'static str,
 }
 
 pub struct Collector {
@@ -359,6 +361,7 @@ impl Collector {
             let mut disk_read_rate = 0.0f64;
             let mut disk_write_rate = 0.0f64;
             let mut gpu_pct = 0.0f32;
+            let mut gpu_engine = String::new();
             let mut prev_handles = handles;
             let mut gpu_mem_value = gpu_mem;
             if let Some(pp) = prev_ref.and_then(|p| p.procs.get(&pid)) {
@@ -371,12 +374,18 @@ impl Collector {
                     disk_read_rate = read_bytes.saturating_sub(pp.read_bytes) as f64 / dt;
                     disk_write_rate = write_bytes.saturating_sub(pp.write_bytes) as f64 / dt;
                     if scan_gpu {
+                        let mut best_pct = 0.0f32;
                         for (name, t) in &engines {
                             if let Some(prev_engine) =
                                 pp.gpu_engines.iter().find(|(n, _)| n == name)
                             {
                                 let d = t.saturating_sub(prev_engine.1) as f64;
-                                gpu_pct = gpu_pct.max((d / (dt * 1e9) * 100.0) as f32);
+                                let pct = (d / (dt * 1e9) * 100.0) as f32;
+                                gpu_pct = gpu_pct.max(pct);
+                                if pct > best_pct {
+                                    best_pct = pct;
+                                    gpu_engine = drm_engine_label(name);
+                                }
                             }
                         }
                     } else {
@@ -387,6 +396,9 @@ impl Collector {
             }
             if let Some(np) = nvidia_proc {
                 gpu_pct = np.gpu_pct;
+                if !np.engine.is_empty() {
+                    gpu_engine = np.engine.to_string();
+                }
             }
             if scan_gpu {
                 for (name, t) in &engines {
@@ -445,6 +457,7 @@ impl Collector {
                 cgroup: info.cgroup.clone(),
                 gpu_mem: gpu_mem_value,
                 gpu_pct: gpu_pct.clamp(0.0, 100.0),
+                gpu_engine,
                 affinity: 0,
                 ncpu: self.ncpu,
                 suspended,
@@ -491,6 +504,10 @@ impl Collector {
                 g.disk_rate += p.disk_read_rate + p.disk_write_rate;
                 g.gpu_pct += p.gpu_pct;
                 g.gpu_mem += p.gpu_mem;
+                if !p.gpu_engine.is_empty() && p.gpu_pct > g.gpu_engine_pct {
+                    g.gpu_engine = p.gpu_engine.clone();
+                    g.gpu_engine_pct = p.gpu_pct;
+                }
                 g.threads += p.threads;
                 g.pids.push(p.pid);
                 g.suspended &= p.suspended;
@@ -1898,9 +1915,51 @@ pub(crate) fn parse_nvidia_pmon(text: &str, out: &mut HashMap<u32, NvidiaProc>) 
         let Ok(pid) = f[1].parse::<u32>() else {
             continue;
         };
-        let sm = csv_num(f[3]).unwrap_or(0.0) as f32;
+        let pct = |ix: usize| -> f32 {
+            f.get(ix)
+                .and_then(|v| csv_num(v))
+                .unwrap_or(0.0)
+                .clamp(0.0, 100.0) as f32
+        };
+        let kind = f[2];
+        let sm = pct(3);
+        let sm_label = if kind.contains('G') { "3D" } else { "Compute" };
+        let engines = [
+            (sm_label, sm),
+            ("Video Encode", pct(5)),
+            ("Video Decode", pct(6)),
+            ("JPEG", pct(7)),
+            ("Optical Flow", pct(8)),
+        ];
+        let mut best = ("", 0.0f32);
+        for (label, value) in engines {
+            if value > best.1 {
+                best = (label, value);
+            }
+        }
         let e = out.entry(pid).or_default();
-        e.gpu_pct = e.gpu_pct.max(sm.clamp(0.0, 100.0));
+        e.gpu_pct = e.gpu_pct.max(sm);
+        if best.1 > 0.0 {
+            e.engine = best.0;
+        }
+    }
+}
+
+/// Human-friendly GPU engine name for a DRM `fdinfo` engine key.
+fn drm_engine_label(name: &str) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "render" => "3D".into(),
+        "copy" => "Copy".into(),
+        "video" => "Video Decode".into(),
+        "video-enhance" => "Video Enhance".into(),
+        "compute" => "Compute".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "GPU".into(),
+            }
+        }
     }
 }
 

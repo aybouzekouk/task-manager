@@ -34,7 +34,40 @@ fn proc_sort_key(col: ProcColumn) -> Option<SortKey> {
         ProcColumn::Disk => SortKey::Disk,
         ProcColumn::Network => return None,
         ProcColumn::Gpu => SortKey::Gpu,
+        ProcColumn::GpuEngine => SortKey::GpuEngine,
     })
+}
+
+fn gpu_engine_cell(engine: &str, width: Pixels, pal: &Palette) -> AnyElement {
+    let empty = engine.is_empty();
+    h_flex()
+        .w(width)
+        .min_w_0()
+        .h_full()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .pl_2()
+        .overflow_hidden()
+        .when(empty, |this| {
+            this.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(pal.text_tertiary)
+                    .child("—"),
+            )
+        })
+        .when(!empty, |this| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(pal.text_secondary)
+                    .child(engine.to_string()),
+            )
+        })
+        .into_any_element()
 }
 
 pub fn last_n(data: &[f32], n: usize) -> Vec<f32> {
@@ -493,6 +526,18 @@ impl TaskManagerApp {
                         .child(label),
                 );
             }
+            ProcColumn::GpuEngine => {
+                cell = cell.pl_2().gap_1().child(
+                    div()
+                        .text_size(px(12.))
+                        .font_medium()
+                        .text_color(label_color)
+                        .child(label),
+                );
+                if active && let Some(icon_name) = sort_icon {
+                    cell = cell.child(icon(icon_name, 12., pal.accent));
+                }
+            }
             _ => {
                 cell = cell.justify_end().pr_2().gap_1().child(
                     div()
@@ -507,26 +552,51 @@ impl TaskManagerApp {
             }
         }
 
+        let check_cols: Vec<(String, &'static str, bool)> = self
+            .proc_cols
+            .order()
+            .iter()
+            .map(|c| {
+                (
+                    c.key().to_string(),
+                    c.label(),
+                    self.proc_cols.is_visible(*c),
+                )
+            })
+            .collect();
+        let view_cols = cx.entity().clone();
         let view_cm = cx.entity().clone();
         let view_all = cx.entity().clone();
         let key_cm = key.to_string();
         let cell = cell.context_menu(move |menu, window, _cx| {
+            let mut menu = menu;
+            for (col_key, col_label, visible) in &check_cols {
+                let view = view_cols.clone();
+                let col_key = col_key.clone();
+                let visible = *visible;
+                menu = menu.item(PopupMenuItem::new(*col_label).checked(visible).on_click(
+                    window.listener_for(&view, move |this: &mut TaskManagerApp, _, _, cx| {
+                        this.set_proc_column_visible(&col_key, !visible, cx);
+                    }),
+                ));
+            }
             let view_cm = view_cm.clone();
             let view_all = view_all.clone();
             let key_cm = key_cm.clone();
-            menu.item(
-                PopupMenuItem::new("Reset column width").on_click(window.listener_for(
-                    &view_cm,
-                    move |this: &mut TaskManagerApp, _, _, cx| {
-                        this.reset_proc_column_width(&key_cm, cx)
-                    },
-                )),
-            )
-            .item(PopupMenuItem::new("Reset all columns").on_click(
-                window.listener_for(&view_all, |this: &mut TaskManagerApp, _, _, cx| {
-                    this.reset_proc_columns(cx)
-                }),
-            ))
+            menu.separator()
+                .item(
+                    PopupMenuItem::new("Reset column width").on_click(window.listener_for(
+                        &view_cm,
+                        move |this: &mut TaskManagerApp, _, _, cx| {
+                            this.reset_proc_column_width(&key_cm, cx)
+                        },
+                    )),
+                )
+                .item(PopupMenuItem::new("Reset all columns").on_click(
+                    window.listener_for(&view_all, |this: &mut TaskManagerApp, _, _, cx| {
+                        this.reset_proc_columns(cx)
+                    }),
+                ))
         });
 
         let group_id = format!("proc-resize-group-{key}");
@@ -971,6 +1041,7 @@ impl TaskManagerApp {
                             pal.text,
                         )
                         .into_any_element(),
+                        ProcColumn::GpuEngine => gpu_engine_cell(&g.gpu_engine, width, pal),
                     };
                     row_el = row_el.child(cell);
                 }
@@ -1139,6 +1210,7 @@ impl TaskManagerApp {
                             pal.text,
                         )
                         .into_any_element(),
+                        ProcColumn::GpuEngine => gpu_engine_cell(&p.gpu_engine, width, pal),
                     };
                     row_el = row_el.child(cell);
                 }

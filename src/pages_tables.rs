@@ -114,26 +114,51 @@ impl TaskManagerApp {
             ));
         }
 
+        let check_cols: Vec<(String, &'static str, bool)> = self
+            .detail_cols
+            .order()
+            .iter()
+            .map(|c| {
+                (
+                    c.key().to_string(),
+                    c.label(),
+                    self.detail_cols.is_visible(*c),
+                )
+            })
+            .collect();
+        let view_cols = cx.entity().clone();
         let view_cm = cx.entity().clone();
         let view_all = cx.entity().clone();
         let key_cm = key.to_string();
         let cell = cell.context_menu(move |menu, window, _cx| {
+            let mut menu = menu;
+            for (col_key, col_label, visible) in &check_cols {
+                let view = view_cols.clone();
+                let col_key = col_key.clone();
+                let visible = *visible;
+                menu = menu.item(PopupMenuItem::new(*col_label).checked(visible).on_click(
+                    window.listener_for(&view, move |this: &mut TaskManagerApp, _, _, cx| {
+                        this.set_detail_column_visible(&col_key, !visible, cx);
+                    }),
+                ));
+            }
             let view_cm = view_cm.clone();
             let view_all = view_all.clone();
             let key_cm = key_cm.clone();
-            menu.item(
-                PopupMenuItem::new("Reset column width").on_click(window.listener_for(
-                    &view_cm,
-                    move |this: &mut TaskManagerApp, _, _, cx| {
-                        this.reset_detail_column_width(&key_cm, cx)
-                    },
-                )),
-            )
-            .item(PopupMenuItem::new("Reset all columns").on_click(
-                window.listener_for(&view_all, |this: &mut TaskManagerApp, _, _, cx| {
-                    this.reset_detail_columns(cx)
-                }),
-            ))
+            menu.separator()
+                .item(
+                    PopupMenuItem::new("Reset column width").on_click(window.listener_for(
+                        &view_cm,
+                        move |this: &mut TaskManagerApp, _, _, cx| {
+                            this.reset_detail_column_width(&key_cm, cx)
+                        },
+                    )),
+                )
+                .item(PopupMenuItem::new("Reset all columns").on_click(
+                    window.listener_for(&view_all, |this: &mut TaskManagerApp, _, _, cx| {
+                        this.reset_detail_columns(cx)
+                    }),
+                ))
         });
 
         let group_id = format!("detail-resize-group-{key}");

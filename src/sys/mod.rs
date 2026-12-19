@@ -60,6 +60,9 @@ pub struct ProcessInfo {
     pub cgroup: String,
     pub gpu_mem: u64,
     pub gpu_pct: f32,
+    /// Busiest GPU engine in the last sample (e.g. "3D", "Copy",
+    /// "Video Decode", "Compute"); empty when the process is not using one.
+    pub gpu_engine: String,
     pub affinity: u64,
     pub ncpu: usize,
     pub suspended: bool,
@@ -92,6 +95,10 @@ pub struct GroupStats {
     pub disk_rate: f64,
     pub gpu_pct: f32,
     pub gpu_mem: u64,
+    /// Busiest GPU engine among the group's processes.
+    pub gpu_engine: String,
+    /// GPU percentage of the process that contributed `gpu_engine`.
+    pub gpu_engine_pct: f32,
     pub threads: u32,
     pub gpu_mem_total: u64,
     pub suspended: bool,
